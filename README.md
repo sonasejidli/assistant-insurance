@@ -14,7 +14,6 @@ The included documents describe insurance legislation in Azerbaijan and are inte
 - Answers with cited law, article, and clause where available, and warnings for certain provisions delegating details to an executive authority.
 - Selectable Azerbaijani, Russian, and English responses and topic prompts for exclusions, tariffs, claims, limits, rights and duties, comparisons, and scenarios.
 - Clickable citations open indexed passages in a modal, with a PDF-page link when the page can be identified.
-- An arithmetic-only percentage calculator and an in-browser, temporary history of recent questions.
 - Docker Compose setup with a health check.
 
 Only cited retrieved passages appear in `sources`. Citation labels are checked against retrieved passages, but this does not prove that the passages support every claim. Law names, numbers, articles, and clauses depend on heuristic extraction and may be absent or inaccurate. The executive-authority warning is also heuristic; it means the secondary regulation was not verified, not that an exhaustive search proved it absent.
