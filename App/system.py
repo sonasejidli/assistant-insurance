@@ -215,17 +215,6 @@ def citation_matches(hit: dict, title: str, article: str, clause: str) -> bool:
                for field, value in (("title", title), ("article", article), ("clause", clause)))
 
 
-def citation_label(citation: dict) -> str:
-    parts = [citation.get("law_name") or citation["doc"]]
-    if citation.get("law_number"):
-        parts.append(f"No. {citation['law_number']}")
-    if citation.get("article"):
-        parts.append(f"Article {citation['article']}")
-    if citation.get("clause"):
-        parts.append(f"clause {citation['clause']}")
-    return ", ".join(parts)
-
-
 def cited_indexes(answer: str, hits: list[dict]) -> list[int] | None:
     if not isinstance(answer, str) or not answer.strip() or answer.strip() == NOT_FOUND:
         return None

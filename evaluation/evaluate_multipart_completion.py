@@ -8,7 +8,7 @@ from statistics import mean
 
 import torch
 
-from App import legal_documents, legal_evidence, query_plan, text_search
+from App import legal_documents, legal_evidence, query_plan
 from App.query_resolution import resolve_query
 from evaluation.evaluate_bge_reranking import shortlist
 from evaluation.evaluate_platform import RankingRetriever, diagnostic_cases, read, write

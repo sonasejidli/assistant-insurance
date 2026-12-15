@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from App import document_processing, legal_answers, legal_documents, legal_evidence, query_plan
+from App import document_processing, legal_documents, query_plan
 from evaluation.evaluate_reliability_followup import claim_probes
 from evaluation.prepare_staged_sources import health_excerpt
 

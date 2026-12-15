@@ -1,6 +1,5 @@
 import logging
 import json
-import re
 from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP

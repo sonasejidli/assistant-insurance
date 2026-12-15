@@ -1,7 +1,6 @@
 import copy
 import csv
 import hashlib
-from pathlib import Path
 import unittest
 
 from evaluation.evaluate_latest_seven import evaluate, score, validate

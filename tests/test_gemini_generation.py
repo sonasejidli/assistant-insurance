@@ -11,7 +11,6 @@ from httpx2 import MockTransport, ReadTimeout, Response as SDKResponse
 
 from App import gemini_generation, legal_answers
 from App.evaluation_capture import recording
-from App.system import NOT_FOUND
 from evaluation.verified_release_benchmark import execute, inputs
 
 
