@@ -12,8 +12,8 @@ from qdrant_client import models
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from App import embedding
-from App.text_search import TextRetriever
+from App.infrastructure.retrieval import embeddings
+from App.infrastructure.retrieval.text_retriever import TextRetriever
 
 
 BOOK = "Sığorta kitab.pdf"
@@ -49,23 +49,23 @@ def check_synthetic_exception():
         "Su səviyyəsi 40 santimetri keçdikdə su nasosuna texniki baxış aparılır.",
         "Arxivdə qeydiyyat tarixi və təsdiqləyən şəxsin adı saxlanılır.",
     ]
-    model = embedding.get_model()
-    limit = embedding.input_limit(model)
-    assert embedding.token_counts(model, [embedding.model_input(texts[0], "passage")])[0] > limit
+    model = embeddings.get_model()
+    limit = embeddings.input_limit(model)
+    assert embeddings.token_counts(model, [embeddings.model_input(texts[0], "passage")])[0] > limit
     # Reproduce the old encoder call intentionally allowing tokenizer truncation.
-    before = model.encode([embedding.model_input(text, "passage") for text in texts],
+    before = model.encode([embeddings.model_input(text, "passage") for text in texts],
                           normalize_embeddings=True)
     questions = [
         "Sel zirzəmidəki avadanlığa zərər vursa, su səviyyəsi hansı həddi keçməlidir?",
         "Zirzəmi avadanlığı üçün sel zərərinin ödəniş limiti neçə manatdır?",
     ]
-    queries = embedding.embed(questions, kind="query")
+    queries = embeddings.embed(questions, kind="query")
     chunks = [{"doc": "synthetic", "text": text} for text in texts]
     result = {"baseline": [rank(np.argsort(-(before @ query)), {0}) for query in queries]}
     for target in (limit, 480, 448):
-        with patch.object(embedding, "EMBED_TARGET_TOKENS", target):
-            parts = embedding.plan_passages(chunks, texts)[0]
-        vectors = embedding.embed([part.text for part in parts])
+        with patch.object(embeddings, "EMBED_TARGET_TOKENS", target):
+            parts = embeddings.plan_passages(chunks, texts)[0]
+        vectors = embeddings.embed([part.text for part in parts])
         result[target] = [rank(np.argsort(-np.r_[max(vectors @ query), before[1:] @ query]), {0})
                           for query in queries]
     print(json.dumps({"synthetic_exception_ranks": result}), flush=True)
@@ -84,7 +84,7 @@ def main():
         if args.baseline == index.collection or baseline_config.points_count != len(parents):
             raise ValueError("Expected the original one-vector-per-parent collection for this corpus")
         eligible = list(range(len(parents)))
-        queries = embedding.embed([case[-1] for case in CASES], kind="query")
+        queries = embeddings.embed([case[-1] for case in CASES], kind="query")
         results = []
         for (group, parent, doc, marker, question), query in zip(CASES, queries, strict=True):
             if parent is not None:
@@ -117,7 +117,7 @@ def main():
             results.append(result)
             print(json.dumps(result), flush=True)
         print(json.dumps({"parent_count": len(parents), "point_count": len(index.index_by_id),
-                          "model_limit": embedding.input_limit(embedding.get_model()),
+                          "model_limit": embeddings.input_limit(embeddings.get_model()),
                           "collection": index.collection}), flush=True)
         for group in ("tail", "control", "all"):
             records = [result for result in results if group in ("all", result["group"])]

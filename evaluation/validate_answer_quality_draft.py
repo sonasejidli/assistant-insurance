@@ -7,9 +7,10 @@ from hashlib import sha256
 import json
 from pathlib import Path
 
-from App.azerbaijani import normalize_az
-from App.document_processing import load_documents
-from App.source_authority import NORMATIVE, load_catalog, passage_ref
+from App.domain.language.azerbaijani import normalize_az
+from App.infrastructure.persistence.corpus import load_documents
+from App.domain.legal.source_authority import NORMATIVE, passage_ref
+from App.infrastructure.config.catalogs import source_authority as load_catalog
 from evaluation.gold_framework import HERE, MODES, digest, indexed_sources, read, verify_source
 
 DRAFT = HERE / "answer_quality_draft_v1.json"

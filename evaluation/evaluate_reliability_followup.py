@@ -7,9 +7,16 @@ from time import perf_counter
 
 import torch
 
-from App import embedding, legal_answers, legal_documents, legal_evidence, query_plan, text_search
-from App.document_processing import load_documents
-from App.query_resolution import resolve_query
+from App.application.services import evidence, structured_answers
+from App.bootstrap import query_planner
+from App.domain.answers import claims
+from App.domain.language import lexical
+from App.domain.legal import passages
+from App.domain.legal.documents import link_references
+from App.infrastructure.retrieval import embeddings
+from App.infrastructure.retrieval.bm25 import RetrievalBM25
+from App.infrastructure.persistence.corpus import load_documents
+from App.domain.query.resolution import resolve_query
 from evaluation.evaluate_platform import ROOT, RankingRetriever, diagnostic_cases, read, write
 from evaluation.evaluate_real_insurance import chunk_id, read_archives, validate_dataset, verify_archives
 
@@ -33,14 +40,14 @@ def compare_multipart(retriever, documents, cases, *, provision_mode=False):
             variants.append(("provisions", True, True))
         for name, enabled, provision in variants:
             start = perf_counter()
-            plan = query_plan.plan_query(resolve_query(case["query"], []), "az", forced=True, reliability=enabled, provision=provision)
-            hits, _, associations, parts = query_plan.retrieve_plan(retriever, plan, k=10, filters={},
+            plan = query_planner.plan_query(resolve_query(case["query"], []), "az", forced=True, reliability=enabled, provision=provision)
+            hits, _, associations, parts = query_planner.retrieve_plan(retriever, plan, k=10, filters={},
                 decompose_parts=True, routing=enabled, reliability=enabled, provision=provision)
-            seen = {chunk_id(hit): associations[query_plan.passage_key(hit)] for hit in hits}
+            seen = {chunk_id(hit): associations[passages.passage_key(hit)] for hit in hits}
             by_part = [sum(f"Q{i}" in seen.get(key, ()) for key in expected)
                        for i, expected in enumerate(case["part_parents"], 1)]
             requirements = list(map(len, case["part_parents"]))
-            package = legal_evidence.assemble_evidence(case["query"], hits, documents, associations=associations,
+            package = evidence.assemble_evidence(case["query"], hits, documents, associations=associations,
                 part_questions={part.id: part.question for part in parts} if enabled else None, critical_groups=provision)
             assembled = {item["passage_id"]: item["subquestions"] for item in package.items}
             assembled_by_part = [sum(f"Q{i}" in assembled.get(key, ()) for key in expected)
@@ -59,10 +66,10 @@ def compare_multipart(retriever, documents, cases, *, provision_mode=False):
 def source_discovery(base, staged):
     results = {}
     for name, chunks in (("baseline", base), ("staged", [*base, *staged])):
-        bm25 = text_search.RetrievalBM25.from_chunks(chunks)
+        bm25 = RetrievalBM25.from_chunks(chunks)
         rows = []
         for query, target, article, phrase in SOURCE_PROBES:
-            scores = bm25.get_scores(text_search.lexical_query(query)[0])
+            scores = bm25.get_scores(lexical.lexical_query(query)[0])
             ranked = sorted((i for i, score in enumerate(scores) if score > 0), key=lambda i: -scores[i])
             rank = next((i for i, index in enumerate(ranked, 1) if chunks[index]["doc"] == target), None)
             passage_rank = next((i for i, index in enumerate(ranked, 1) if chunks[index]["doc"] == target
@@ -81,7 +88,7 @@ def claim_probes():
             ("17.1-ci maddə qaydanı müəyyən edir.", "S1", False),
             ("Ödəniş 9 iş günü ərzində edilir.", "S1", False), ("Ödəniş 7 iş günü ərzində edilir.", "S99", False))
     return [{"claim": text, "expected_binding": expected, **{
-        name: legal_answers.claim_is_bound(legal_answers.Claim(text=text, source_ids=[marker]), evidence, set(), strict=enabled)
+        name: claims.claim_is_bound(structured_answers.Claim(text=text, source_ids=[marker]), evidence, set(), strict=enabled)
         for name, enabled in (("baseline", False), ("guarded", True))}}
         for text, marker, expected in rows]
 
@@ -92,8 +99,8 @@ def main():
     documents = read(".venv/eval_corpus_snapshot.json")
     chunks = [chunk for document in documents for chunk in document["chunks"]]
     validate_dataset(dataset, chunks)
-    legal_documents.link_references(documents)
-    config = embedding.embedding_configuration()
+    link_references(documents)
+    config = embeddings.embedding_configuration()
     archives = read_archives(Path(".venv/real_eval_vectors.jsonl"), chunks, config["dimensions"], config["model_repository"])
     verify_archives(archives)
     retriever = RankingRetriever(chunks, archives[1], False)
@@ -101,7 +108,7 @@ def main():
     staged = load_documents(Path("data/staged_legal"), staged=True)
     staged_chunks = [chunk for document in staged for chunk in document["chunks"]]
     staged_ids = {doc["metadata"]["document_id"] for doc in staged}
-    legal_documents.link_references([*documents, *staged])
+    link_references([*documents, *staged])
     result = {"multipart": multipart, "source_discovery": source_discovery(chunks, staged_chunks), "claim_guard": claim_probes(),
               "staged_passages": dict(Counter(chunk["doc"] for chunk in staged_chunks)), "review_status": "draft diagnostics",
               "verified_links_to_staged": dict(Counter(reference["reference_type"] for chunk in [*chunks, *staged_chunks]

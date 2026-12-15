@@ -8,7 +8,8 @@ from statistics import mean
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from App.text_search import RetrievalBM25, lexical_query
+from App.domain.language.lexical import lexical_query
+from App.infrastructure.retrieval.bm25 import RetrievalBM25
 
 BASELINE = (1.5, 0.75)
 GRID = tuple(product((0.3, 0.6, 0.9, 1.2, 1.5, 2.0), (0.0, 0.25, 0.5, 0.75, 1.0)))

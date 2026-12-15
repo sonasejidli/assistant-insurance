@@ -41,19 +41,17 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /opt/hf /opt/hf
-COPY App/main.py App/embedding.py App/system.py App/settings.py App/text_search.py App/document_processing.py App/observability.py App/topic_modules.py App/intent.py App/bot_templates.py App/azerbaijani.py App/insurance_terminology.py App/vector_store.py App/query_resolution.py App/rerank.py ./App/
+COPY App/main.py App/bootstrap.py App/prepare_index.py ./App/
+COPY App/domain/ ./App/domain/
+COPY App/application/ ./App/application/
+COPY App/infrastructure/ ./App/infrastructure/
+COPY App/presentation/ ./App/presentation/
 COPY App/config/ ./App/config/
-COPY App/query_plan.py App/evaluation_capture.py ./App/
-COPY App/legal_documents.py App/legal_evidence.py App/legal_answers.py App/answer_recovery.py App/source_authority.py App/gemini_generation.py ./App/
-COPY App/verified_release.py ./App/
-COPY App/prepare_index.py ./App/
-COPY evaluation/verify_legal_scope.py evaluation/verify_legal_scope_v2.py evaluation/legal_verifier_hardening_policy_v2.json evaluation/gold_framework.py evaluation/build_real_insurance_dataset.py evaluation/evaluate_latest_seven.py evaluation/rag_run.py ./evaluation/
 COPY App/static/ ./App/static/
 COPY data/index/ ./data/index/
 COPY data/legal_source_versions.json ./data/
 COPY data/staged_legal/ ./data/staged_legal/
 
-COPY App/accounts.py ./App/
 RUN install -d -m 0700 -o appuser -g appuser /app/var/accounts
 
 USER appuser

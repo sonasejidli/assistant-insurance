@@ -9,8 +9,13 @@ from statistics import mean
 from time import perf_counter
 from unittest.mock import patch
 
-from App import embedding, legal_documents, legal_evidence, query_plan, text_search
-from App.query_resolution import resolve_query
+from App.bootstrap import query_planner
+from App.domain.language import lexical
+from App.domain.legal import evidence, passages
+from App.domain.legal.documents import link_references
+from App.infrastructure.retrieval import embeddings
+from App.infrastructure.retrieval.bm25 import RetrievalBM25
+from App.domain.query.resolution import resolve_query
 from evaluation.benchmark_insurance import read_fixture
 from evaluation.build_real_insurance_dataset import digest
 from evaluation.evaluate_bge_reranking import shortlist, stage_quality
@@ -59,10 +64,10 @@ def fixture_lock(dataset):
 
 def lexical_baseline():
     chunks, cases, _ = read_fixture()
-    bm25 = text_search.RetrievalBM25.from_chunks(chunks)
+    bm25 = RetrievalBM25.from_chunks(chunks)
     ranks = []
     for case in cases:
-        tokens, _ = text_search.lexical_query(case["query"])
+        tokens, _ = lexical.lexical_query(case["query"])
         scores = bm25.get_scores(tokens)
         ranks.append([case["id"], sorted(range(len(chunks)), key=lambda i: -scores[i])[:10]])
     return {"cases": len(cases), "lexical_ranking_hash": digest(ranks)}
@@ -141,7 +146,7 @@ def summarize(rows):
 
 def evaluate_case(retriever, documents, case, *, rerank=False, llm=False):
     query = case["query"]
-    resolution = resolve_query(query, case["history"], direct_article=bool(text_search.article_number(query)))
+    resolution = resolve_query(query, case["history"], direct_article=bool(lexical.article_number(query)))
     grades = {item["parent_passage_id"]: item["relevance"] for item in case["evidence"]}
     row = {"id": case["id"], "category": case["category"], "stages": {}, "covered": case["covered"],
            "candidate_selection_failures": [], "reranker_demotions_at_5": []}
@@ -154,7 +159,7 @@ def evaluate_case(retriever, documents, case, *, rerank=False, llm=False):
         return row
     state = {"question": resolution.standalone, "original_question": query, "k": 50}
     ids = lambda indexes: [chunk_id(retriever.chunks[index]) for index in indexes]
-    plan = query_plan.plan_query(resolution, "az", forced=True)
+    plan = query_planner.plan_query(resolution, "az", forced=True)
 
     def record(name, order, start):
         positions = {key: rank for rank, key in enumerate(order, 1)}
@@ -186,13 +191,13 @@ def evaluate_case(retriever, documents, case, *, rerank=False, llm=False):
     start = perf_counter()
     parents = [retriever.chunks[doc.metadata["index"]] for doc in state["candidates"][:5]]
     by_id = {chunk_id(chunk): (chunk, i) for doc in documents for i, chunk in enumerate(doc["chunks"])}
-    extra, relationships = legal_evidence.expand_references(resolution.standalone, parents, by_id)
+    extra, relationships = evidence.expand_references(resolution.standalone, parents, by_id)
     expanded = list(dict.fromkeys([*candidates[:5], *map(chunk_id, extra), *candidates[5:]]))[:50]
     record("rrf_cross_references", expanded, start)
     row["cross_reference_targets"] = [link["included_target_passage_id"] for link in relationships]
     if case.get("part_parents"):
-        hits, _, associations, parts = query_plan.retrieve_plan(retriever, plan, k=10, filters={}, decompose_parts=True)
-        ordered = {chunk_id(hit): associations.get(query_plan.passage_key(hit), ()) for hit in hits}
+        hits, _, associations, parts = query_planner.retrieve_plan(retriever, plan, k=10, filters={}, decompose_parts=True)
+        ordered = {chunk_id(hit): associations.get(passages.passage_key(hit), ()) for hit in hits}
         row["multipart"] = [{"required": parents, "found": [key for key in parents if key in ordered],
                               "attributed": [key for key in parents if f"Q{i}" in ordered.get(key, ())]}
                              for i, parents in enumerate(case["part_parents"], 1)]
@@ -201,12 +206,12 @@ def evaluate_case(retriever, documents, case, *, rerank=False, llm=False):
             continue
         start = perf_counter()
         if name == "rrf_expansion":
-            expansion = query_plan.generated_queries(resolution.standalone, alternatives=True, hyde=False)
+            expansion = query_planner.generated_queries(resolution.standalone, alternatives=True, hyde=False)
             row["expansion_status"] = expansion.status
-            with patch.object(query_plan, "generated_queries", return_value=expansion):
-                hits, _, _, _ = query_plan.retrieve_plan(retriever, plan, k=50, filters={}, **options)
+            with patch.object(query_planner, "generated_queries", return_value=expansion):
+                hits, _, _, _ = query_planner.retrieve_plan(retriever, plan, k=50, filters={}, **options)
         else:
-            hits, _, _, _ = query_plan.retrieve_plan(retriever, plan, k=50, filters={}, **options)
+            hits, _, _, _ = query_planner.retrieve_plan(retriever, plan, k=50, filters={}, **options)
         record(name, list(map(chunk_id, hits)), start)
     return row
 
@@ -287,10 +292,10 @@ def main():
 
         torch.set_num_threads(4)
         documents = read(args.snapshot)
-        legal_documents.link_references(documents)
+        link_references(documents)
         chunks = [chunk for document in documents for chunk in document["chunks"]]
         validate_dataset(dataset, chunks)
-        config = embedding.embedding_configuration()
+        config = embeddings.embedding_configuration()
         archives = read_archives(args.vectors, chunks, config["dimensions"], config["model_repository"])
         verify_archives(archives)
         retriever = RankingRetriever(chunks, archives[1], False)

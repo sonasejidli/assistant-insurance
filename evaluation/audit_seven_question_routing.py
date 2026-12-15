@@ -4,8 +4,9 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from App import intent, query_plan
-from App.query_resolution import resolve_query
+from App.bootstrap import options, query_planner
+from App.domain.query import intent
+from App.domain.query.resolution import resolve_query
 
 
 ROOT = Path(__file__).resolve().parents[1] / "docs" / "legal_coverage"
@@ -17,7 +18,7 @@ def run(suite):
 
     def probe(kind, question, expected, domain=None, history=(), provisions=()):
         resolution = resolve_query(question, list(history), direct_article=False)
-        route = query_plan.plan_query(resolution, "az").intent
+        route = query_planner.plan_query(resolution, "az").intent
         rows.append({
             "kind": kind, "query": question, "expected_domain": domain,
             "expected_provisions": provisions, "expected_routes": expected,
@@ -26,7 +27,7 @@ def run(suite):
             "passed": route in expected,
         })
 
-    with patch.object(intent, "INTENT_LLM_ENABLED", False):
+    with patch.object(options, "intent_llm_enabled", False):
         for group in suite["domains"]:
             for index, question in enumerate(group["queries"]):
                 probe("exact" if index == 0 else "paraphrase", question, IN_DOMAIN,

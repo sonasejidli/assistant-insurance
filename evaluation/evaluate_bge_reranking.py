@@ -14,9 +14,10 @@ import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from App import embedding, text_search
-from App.query_resolution import resolve_query
-from App.settings import RetrievalSettings
+from App.domain.language import lexical
+from App.infrastructure.retrieval import bm25, embeddings, reranker, text_retriever
+from App.domain.query.resolution import resolve_query
+from App.application.options import RetrievalSettings
 from evaluation.benchmark_insurance import dcg
 from evaluation.evaluate_real_insurance import chunk_id, quality, read_archives, validate_dataset, verify_archives
 
@@ -55,7 +56,7 @@ def candidate_inputs(retriever, case):
     query = resolve_query(case["query"], case["history"]).standalone
     if query is None:
         return None, (perf_counter() - start) * 1000
-    tokens, alternatives = text_search.lexical_query(query)
+    tokens, alternatives = lexical.lexical_query(query)
     state = {"question": query, "query_tokens": tokens, "alternative_concepts": alternatives,
              "eligible": list(range(len(retriever.chunks))), "k": 5}
     state.update(retriever._bm25(state))
@@ -82,7 +83,7 @@ def fusion(retriever, state, weights, depth, rank_constant):
 
 
 def shortlist(retriever, state):
-    with patch.object(text_search, "rerank_documents", side_effect=lambda query, docs: docs[:]) as rank:
+    with patch.object(text_retriever, "rerank_documents", side_effect=lambda query, docs: docs[:]) as rank:
         retriever._rerank(state)
     return rank.call_args.args[1]
 
@@ -137,7 +138,7 @@ def evaluate_case(retriever, case, optimized, depth, rank_constant, latency_repe
     cached = {}
     if union:
         for mode in ("baseline", "bge_safe"):
-            scores = text_search.cross_encoder_scores(state["question"], list(union.values()), mode=mode)
+            scores = reranker.cross_encoder_scores(state["question"], list(union.values()), mode=mode)
             cached[mode] = dict(zip(union, map(float, scores), strict=True))
     results = {}
     for label, (weights, mode) in configurations.items():
@@ -159,7 +160,7 @@ def evaluate_case(retriever, case, optimized, depth, rank_constant, latency_repe
                 live_state = fusion(retriever, live_state, weights, depth, rank_constant)
                 start_rerank = perf_counter()
                 live_selected = shortlist(retriever, live_state)
-                live_scores = text_search.cross_encoder_scores(live_state["question"], live_selected, mode=mode)
+                live_scores = reranker.cross_encoder_scores(live_state["question"], live_selected, mode=mode)
                 live_ranked = [doc for _, doc in sorted(zip(live_scores, live_selected, strict=True),
                                                        key=lambda pair: -float(pair[0]))]
                 rerank_ms = (perf_counter() - start_rerank) * 1000
@@ -200,13 +201,13 @@ def main():
     dataset, documents = (json.loads(path.read_text(encoding="utf-8")) for path in (args.dataset, args.snapshot))
     chunks = [chunk for doc in documents for chunk in doc["chunks"]]
     validate_dataset(dataset, chunks)
-    config = embedding.embedding_configuration()
+    config = embeddings.embedding_configuration()
     archives = read_archives(args.vectors, chunks, config["dimensions"], config["model_repository"])
     probes = verify_archives(archives)
-    retriever = object.__new__(text_search.TextRetriever)
+    retriever = object.__new__(text_retriever.TextRetriever)
     retriever.chunks, retriever.documents, retriever.vector_index = chunks, documents, archives[1]
     retriever.settings = settings(WEIGHTS[0], 24, args.rrf_k)
-    retriever.bm25 = text_search.RetrievalBM25.from_chunks(chunks)
+    retriever.bm25 = bm25.RetrievalBM25.from_chunks(chunks)
     validation, heldout = split_cases(dataset["queries"])
     grid, weights, depth = validation_grid(retriever, validation, args.rrf_k)
     print(f"Validation {len(validation)}, held out {len(heldout)}. Selected {weights}, pool {depth}", flush=True)
@@ -224,7 +225,7 @@ def main():
         if not set(args.only_ids) <= allowed.keys():
             parser.error("Additional cases must be in the held-out partition")
         sample = [allowed[case_id] for case_id in dict.fromkeys(args.only_ids)]
-    text_search.get_reranker()
+    reranker.get_reranker()
     rows = []
     for i, case in enumerate(sample):
         repeats = args.latency_repeats if i < args.latency_cases else 0

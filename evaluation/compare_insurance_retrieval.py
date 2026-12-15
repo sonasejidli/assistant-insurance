@@ -9,9 +9,10 @@ import numpy as np
 import torch
 
 from benchmark_insurance import latency, measure, metrics, read_fixture
-from App import embedding, text_search, vector_store
-from App.query_resolution import QueryResolution, resolve_query
-from App.settings import RetrievalSettings
+from App.domain.language import lexical
+from App.infrastructure.retrieval import embeddings, qdrant_index, reranker, text_retriever
+from App.domain.query.resolution import QueryResolution, resolve_query
+from App.application.options import RetrievalSettings
 
 
 def supplemental_fixture():
@@ -49,8 +50,8 @@ def supplemental_fixture():
 
 
 def legacy_embed(texts, kind="passage"):
-    model = embedding.get_model()
-    return np.asarray(model.encode([embedding.model_input(text, kind) for text in texts],
+    model = embeddings.get_model()
+    return np.asarray(model.encode([embeddings.model_input(text, kind) for text in texts],
                                    normalize_embeddings=True, batch_size=16), dtype=np.float32)
 
 
@@ -67,7 +68,7 @@ def run_case(retriever, case, before):
         if query.standalone is None:
             return None, query
         # The existing benchmark disables exact article shortcuts.
-        tokens, alternatives = text_search.lexical_query(query.bm25_query)
+        tokens, alternatives = lexical.lexical_query(query.bm25_query)
         state = {"question": query.standalone, "original_question": original, "k": 5,
                  "dense_query": query.dense_query, "rerank_query": original if before else query.rerank_query,
                  "eligible": list(range(len(retriever.chunks))), "query_tokens": tokens,
@@ -90,22 +91,22 @@ def run_case(retriever, case, before):
 def compare(chunks, cases, label):
     settings = RetrievalSettings(bm25_top_k=20, vector_top_k=20, rerank_top_k=12)
     with patch.multiple(
-        text_search, load_chunks=lambda: chunks, rerank_documents=text_search.rank_with_cross_encoder,
-    ), patch.multiple(vector_store, QDRANT_PATH="", QDRANT_URL="", QDRANT_API_KEY=""):
-        with patch.multiple(text_search, plan_passages=lambda chunks, texts: None, embed=legacy_embed):
-            before = text_search.TextRetriever(settings)
+        text_retriever, load_chunks=lambda: chunks, rerank_documents=reranker.rank_with_cross_encoder,
+    ), patch.multiple(qdrant_index, QDRANT_PATH="", QDRANT_URL="", QDRANT_API_KEY=""):
+        with patch.multiple(text_retriever, plan_passages=lambda chunks, texts: None, embed=legacy_embed):
+            before = text_retriever.TextRetriever(settings)
         try:
-            after = text_search.TextRetriever(settings)
+            after = text_retriever.TextRetriever(settings)
             try:
                 pair = ((True, before), (False, after))
                 for old, retriever in pair:
-                    with patch.object(text_search, "embed", legacy_embed if old else embedding.embed):
+                    with patch.object(text_retriever, "embed", legacy_embed if old else embeddings.embed):
                         run_case(retriever, cases[0], old)
                 results = []
                 for i, case in enumerate(cases, 1):
                     scores = {}
                     for old, retriever in (pair if i % 2 else reversed(pair)):
-                        with patch.object(text_search, "embed", legacy_embed if old else embedding.embed):
+                        with patch.object(text_retriever, "embed", legacy_embed if old else embeddings.embed):
                             scores["before" if old else "after"] = run_case(retriever, case, old)
                     results.append({**case, **scores})
                     if i % 6 == 0:

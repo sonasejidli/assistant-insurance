@@ -10,9 +10,12 @@ from unittest.mock import patch
 
 import torch
 
-from App import embedding, query_plan, text_search
-from App.query_resolution import resolve_query
-from App.settings import RetrievalSettings
+from App.bootstrap import query_planner
+from App.domain.language import lexical
+from App.domain.legal import passages
+from App.infrastructure.retrieval import bm25, embeddings, text_retriever
+from App.domain.query.resolution import resolve_query
+from App.application.options import RetrievalSettings
 from evaluation.evaluate_real_insurance import chunk_id, quality, read_archives, validate_dataset, verify_archives
 
 
@@ -36,11 +39,11 @@ def multipart_cases(cases):
                "part_parents": [[item["parent_passage_id"] for item in part] for part in parts]}
 
 
-class ArchivedRetriever(text_search.TextRetriever):
+class ArchivedRetriever(text_retriever.TextRetriever):
     def __init__(self, chunks, index, rerank):
         self.chunks, self.vector_index = chunks, index
         self.settings = RetrievalSettings(bm25_weight=.7, vector_weight=.3, rerank_top_k=50)
-        self.bm25 = text_search.RetrievalBM25.from_chunks(chunks)
+        self.bm25 = bm25.RetrievalBM25.from_chunks(chunks)
         self.rerank = rerank
 
     def search(self, resolution, *, k, filters):
@@ -61,10 +64,10 @@ class ArchivedRetriever(text_search.TextRetriever):
 
 def evaluate(retriever, cases, configurations):
     rows = []
-    generate = query_plan.generated_queries
+    generate = query_planner.generated_queries
     for case in cases:
-        resolution = resolve_query(case["query"], case["history"], direct_article=bool(text_search.article_number(case["query"])))
-        plan = query_plan.plan_query(resolution, "az", forced=True)
+        resolution = resolve_query(case["query"], case["history"], direct_article=bool(lexical.article_number(case["query"])))
+        plan = query_planner.plan_query(resolution, "az", forced=True)
         grades = {e["parent_passage_id"]: e["relevance"] for e in case["evidence"]}
         row = {"id": case["id"], "category": case["category"], "intent": plan.intent,
                "standalone": resolution.standalone, "parts": [part.question for part in plan.parts],
@@ -83,12 +86,12 @@ def evaluate(retriever, cases, configurations):
                     hypotheses.append(variants.hypothesis)
                 return variants
 
-            with patch.object(query_plan, "generated_queries", side_effect=record):
-                hits, _, associations, parts = query_plan.retrieve_plan(retriever, plan, k=10, filters={}, **options)
+            with patch.object(query_planner, "generated_queries", side_effect=record):
+                hits, _, associations, parts = query_planner.retrieve_plan(retriever, plan, k=10, filters={}, **options)
             ids = [chunk_id(hit) for hit in hits]
             observed = {key: ids.index(key) + 1 if key in ids else None for key in grades}
             matched_parts = [sum(observed[key] is not None for key in part) for part in case.get("part_parents", [])]
-            attributed_parts = [sum(ids[j] in parents and part.id in associations[query_plan.passage_key(hit)]
+            attributed_parts = [sum(ids[j] in parents and part.id in associations[passages.passage_key(hit)]
                                     for j, hit in enumerate(hits))
                                 for part, parents in zip(parts, case.get("part_parents", []))] if len(parts) > 1 else []
             row["variants"][name] = {"metrics": quality(observed, grades), "parent_ranks": observed,
@@ -126,7 +129,7 @@ def main():
     dataset, documents = (json.loads(path.read_text(encoding="utf-8")) for path in (args.dataset, args.snapshot))
     chunks = [chunk for doc in documents for chunk in doc["chunks"]]
     validate_dataset(dataset, chunks)
-    config = embedding.embedding_configuration()
+    config = embeddings.embedding_configuration()
     archives = read_archives(args.vectors, chunks, config["dimensions"], config["model_repository"])
     verify_archives(archives)
     retriever = ArchivedRetriever(chunks, archives[1], args.rerank)

@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from App import source_authority, verified_release
+from App.bootstrap import gate
+from App.domain.answers import release
+from App.domain.legal import source_authority
 from evaluation.gold_framework import HERE, digest, read
 from evaluation.legal_answer_quality import inputs
 from evaluation.rag_run import load, save
@@ -30,7 +32,7 @@ def execute(fixture, base, corpus, enabled, *, transport=None, provider=None):
     if mutation == "exception":
         case["scripted_claims"] = [{"text": "Məcburi dövlət sosial sığorta haqqı növbəti ayın 15-dək ödənilir.",
                                    "sources": ["ordinary"]}]
-    canonical = verified_release.canonical_packed
+    canonical = release.canonical_packed
     annotate = source_authority.annotate
     def corrupt(context):
         normalized, before, _ = canonical(context)
@@ -48,16 +50,16 @@ def execute(fixture, base, corpus, enabled, *, transport=None, provider=None):
         return result
     with (
         patch.dict("os.environ", {"LEGAL_VERIFIED_RELEASE": "1" if enabled else "0"}),
-        patch.object(verified_release, "canonical_packed", corrupt if mutation == "corrupt" else canonical),
+        patch.object(release, "canonical_packed", corrupt if mutation == "corrupt" else canonical),
         patch.object(source_authority, "annotate", conflict if mutation == "conflict" else annotate),
     ):
         row = capture_case(case, corpus["documents"], corpus["passages"], transport=transport, provider=provider)
         if not enabled:
-            from App.main import Question
+            from App.presentation.schemas import Question, ask_command
             request = Question(question=case["query"], language="az", history=case.get("history", []),
                                case_dates=case.get("dates", {}))
-            row["baseline_verifier"], _, _ = verified_release.verifier_projection(
-                request, {**row, "release_rendered": row.get("rendered")}, corpus["documents"])
+            row["baseline_verifier"], _, _ = gate.verify(
+                ask_command(request), {**row, "release_rendered": row.get("rendered")}, corpus["documents"])
     if transport is None:
         row["serialized_response"] = serialize(row["response"])
     return row
@@ -83,33 +85,33 @@ def evaluate(run, suite, dataset):
         enabled, disabled = capture["enabled"], capture["disabled"]
         audit = enabled["verified_release"]
         final, verdict = enabled["serialized_response"], audit["verifier"]
-        replay = verified_release.release(
+        replay = release.release(
             audit["generated"], audit["generated_mode"], verdict, enabled["source_authority"], audit["conflicts"],
             audit["language"], trusted_notices=audit["citation_canonicalization"].get("trusted_missing_information", []),
             unresolved_parts=audit["citation_canonicalization"].get("unresolved_parts", []))
         if serialize(replay) != final:
             raise ValueError(f"Serialized release replay differs for {fixture['id']}")
-        gate = final["release_gate"]
+        decision = final["release_gate"]
         expected = {key: fixture[key] for key in ("generated", "verified", "final")}
         actual = {"generated": audit["generated_mode"], "verified": verdict["verified_mode"], "final": final["answer_mode"]}
         checks = {key: expected[key] == actual[key] for key in expected}
         if "notice" in fixture:
-            checks["missing_information"] = fixture["notice"] in {item["code"] for item in gate["missing_information"]}
+            checks["missing_information"] = fixture["notice"] in {item["code"] for item in decision["missing_information"]}
         if "parts" in fixture:
-            checks["multipart_coverage"] = fixture["parts"] == gate["part_coverage"]
+            checks["multipart_coverage"] = fixture["parts"] == decision["part_coverage"]
         if "binding" in fixture:
             checks["citation_probe"] = bool(verdict["claims"]) and all(
                 claim["citation_valid"] == fixture["binding"] for claim in verdict["claims"])
         if "qualified" in fixture:
-            checks["qualification"] = any(claim["qualified"] for claim in gate["released_claims"])
+            checks["qualification"] = any(claim["qualified"] for claim in decision["released_claims"])
         markers = {source["id"] for source in final["sources"]}
         witnessed = {claim["claim_id"] for claim in verdict["claims"] if claim["citation_valid"] and claim["witness"]
                      and claim["status"] in {"supported", "partially_supported"}}
-        if gate["released_claims"]:
+        if decision["released_claims"]:
             checks["citation_integrity"] = all(marker[1:-1] in markers and claim["id"] in witnessed
-                                               for claim in gate["released_claims"] for marker in claim["markers"])
+                                               for claim in decision["released_claims"] for marker in claim["markers"])
         rows.append({"id": fixture["id"], "scenario": fixture["scenario"], "expected": expected, "observed": actual,
-                     "checks": checks, "unsupported_claims": sum(item["id"] not in witnessed for item in gate["released_claims"]),
+                     "checks": checks, "unsupported_claims": sum(item["id"] not in witnessed for item in decision["released_claims"]),
                      "before_unsupported_full": disabled.get("mode") == "FULL"
                      and disabled["baseline_verifier"]["verified_mode"] != "FULL",
                      "after_unsupported_full": final["answer_mode"] == "FULL" and verdict["verified_mode"] != "FULL",

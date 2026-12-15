@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from langchain_core.documents import Document
 
-from App import text_search
+from App.infrastructure.retrieval import reranker, text_retriever
 
 
 def main():
@@ -21,10 +21,10 @@ def main():
         rankings[question] = documents
         return documents
 
-    with patch.object(text_search, "load_chunks", return_value=fixture["chunks"]):
-        retriever = text_search.TextRetriever()
+    with patch.object(text_retriever, "load_chunks", return_value=fixture["chunks"]):
+        retriever = text_retriever.TextRetriever()
     try:
-        with patch.object(text_search, "rerank_documents", side_effect=capture):
+        with patch.object(text_retriever, "rerank_documents", side_effect=capture):
             for case in fixture["cases"]:
                 retriever.search(case["question"])
     finally:
@@ -41,7 +41,7 @@ def main():
         for label, candidates in (("RRF", documents), ("Text-only cross-encoder", plain),
                                   ("Contextual cross-encoder", documents)):
             if label != "RRF":
-                candidates = text_search.rank_with_cross_encoder(question, candidates)
+                candidates = reranker.rank_with_cross_encoder(question, candidates)
             rank = next(i for i, doc in enumerate(candidates, 1) if doc.metadata["doc"] == case["relevant"])
             orders[label].append(rank)
         print(f"{case['relevant']}: " + ", ".join(f"{label} rank {ranks[-1]}" for label, ranks in orders.items()),

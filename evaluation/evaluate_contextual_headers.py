@@ -10,8 +10,10 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from App import embedding, text_search
-from App.query_resolution import resolve_query
+from App.domain.legal import documents
+from App.infrastructure.persistence import corpus
+from App.infrastructure.retrieval import embeddings
+from App.domain.query.resolution import resolve_query
 from evaluation.evaluate_real_insurance import chunk_id, quality
 
 
@@ -20,13 +22,13 @@ CASES = {"AZR010", "AZR023", "AZR036", "AZR063", "AZR097", "AZR141"}
 
 def evaluate(chunks, queries, *, contextual):
     start = perf_counter()
-    texts = [text_search.embedding_passage_text(chunk, contextual=contextual) for chunk in chunks]
-    plans = embedding.plan_passages(chunks, texts, contextual=contextual)
+    texts = [documents.embedding_passage_text(chunk, contextual=contextual) for chunk in chunks]
+    plans = embeddings.plan_passages(chunks, texts, contextual=contextual)
     flat = [part for groups in plans for part in groups]
-    vectors = embedding.embed([part.text for part in flat], kind="passage", batch_size=8)
+    vectors = embeddings.embed([part.text for part in flat], kind="passage", batch_size=8)
     prepared = (perf_counter() - start) * 1000
     starts = np.cumsum([0, *[len(group) for group in plans[:-1]]])
-    query_vectors = embedding.embed([resolve_query(case["query"], case["history"]).standalone for case in queries], kind="query")
+    query_vectors = embeddings.embed([resolve_query(case["query"], case["history"]).standalone for case in queries], kind="query")
     rows = []
     for vector, case in zip(query_vectors, queries, strict=True):
         scores = np.maximum.reduceat(vectors @ vector, starts)
@@ -49,7 +51,7 @@ def main():
     torch.set_num_threads(4)
     dataset = json.loads(Path("evaluation/real_insurance_dataset.json").read_text(encoding="utf-8"))
     queries = [case for case in dataset["queries"] if case["id"] in CASES]
-    all_chunks = text_search.load_chunks()
+    all_chunks = corpus.load_chunks()
     by_id = {chunk_id(chunk): chunk for chunk in all_chunks}
     labels = {item["parent_passage_id"]: item for case in queries for item in case["evidence"]}
     if not all(key in by_id and item["text"] == by_id[key]["text"] for key, item in labels.items()):

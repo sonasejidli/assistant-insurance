@@ -6,9 +6,9 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from App.embedding import embed
-from App.settings import EMBED_MODEL
-from App.text_search import searchable_text
+from App.infrastructure.retrieval.embeddings import embed
+from App.infrastructure.config.settings import EMBED_MODEL
+from App.domain.legal.documents import searchable_text
 
 
 def main():

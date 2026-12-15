@@ -252,9 +252,22 @@ python -m unittest discover -s tests
 ## Project Structure
 
 ```text
-App/                 API, retrieval, model configuration, and web interface
-data/index/          Text documents used for retrieval
-tests/               Application tests
+App/
+  main.py            ASGI entry point (uvicorn App.main:app)
+  bootstrap.py       Composition root: builds every adapter and use case
+  prepare_index.py   Command that prepares a local vector index
+  domain/            Legal, language, query and answer rules (standard library only)
+  application/       Use cases, services and the ports they depend on
+  infrastructure/    Settings, model providers, retrieval, storage and telemetry
+  presentation/      FastAPI routes, request schemas and error translation
+  config/            Terminology, reply templates and release policy (JSON)
+  static/            Built-in web page
+frontend/            React interface
+evaluation/          Benchmarks, reviews and answer scoring
+data/                Legal documents and source versions
+tests/               Tests, in one folder per layer
 Dockerfile           Application image definition
 docker-compose.yml   Local container configuration
 ```
+
+Dependencies point inward: presentation and infrastructure use application and domain, application uses domain, and domain uses neither. Only `main.py`, `bootstrap.py` and `prepare_index.py` connect all layers. `tests/test_architecture.py` fails when an import breaks this rule.

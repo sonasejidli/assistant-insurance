@@ -6,31 +6,37 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from App import embedding, legal_documents, legal_evidence, query_plan, text_search
-from App.document_processing import load_documents
-from App.query_resolution import resolve_query
+from App.application.services import evidence
+from App.bootstrap import query_planner
+from App.domain.language import lexical
+from App.domain.legal.documents import embedding_passage_text, link_references
+from App.domain.query import planning
+from App.infrastructure.retrieval import embeddings
+from App.infrastructure.retrieval.bm25 import RetrievalBM25
+from App.infrastructure.persistence.corpus import load_documents
+from App.domain.query.resolution import resolve_query
 from evaluation.evaluate_bge_reranking import shortlist
 from evaluation.evaluate_platform import RankingRetriever, diagnostic_cases, read, write
 from evaluation.evaluate_real_insurance import FrozenIndex, chunk_id, read_archives, validate_dataset, verify_archives
 from evaluation.evaluate_reliability_followup import SOURCE_PROBES, compare_multipart
-from App.vector_store import fingerprint
+from App.domain.fingerprint import fingerprint
 
 
 def build_index(base, staged):
-    settings = embedding.embedding_configuration()
+    settings = embeddings.embedding_configuration()
     archives = read_archives(Path(".venv/real_eval_vectors.jsonl"), base, settings["dimensions"], settings["model_repository"])
     verify_archives(archives)
     archive = archives[1]
-    texts = [text_search.embedding_passage_text(chunk) for chunk in staged]
+    texts = [embedding_passage_text(chunk) for chunk in staged]
     key = fingerprint([settings, [(chunk_id(c), t) for c, t in zip(staged, texts, strict=True)]])
     cache = Path(f".venv/staged-trace-{key[:20]}.npz")
     if not cache.exists():
-        plans = embedding.plan_passages(staged, texts)
+        plans = embeddings.plan_passages(staged, texts)
         flat = [part.text for plan in plans for part in plan]
         parents = [i for i, plan in enumerate(plans) for _ in plan]
         vectors = []
         for i in range(0, len(flat), 64):
-            vectors.extend(embedding.embed(flat[i:i+64]))
+            vectors.extend(embeddings.embed(flat[i:i+64]))
             print(f"Encoded {min(i+64, len(flat))}/{len(flat)} staged views", flush=True)
         np.savez_compressed(cache, vectors=vectors, parents=parents)
     with np.load(cache) as staged_archive:
@@ -50,7 +56,7 @@ def trace(retriever, documents, probe, *, scoped=False, rerank=True, provision=F
         raise ValueError(f"Source anchor missing: {target}")
     law = next(doc["metadata"]["law_name"] for doc in documents if doc["doc"] == target)
     filters = {"law": law} if scoped else {}
-    part = query_plan.plan_query(q, "az", forced=True, provision=provision)
+    part = query_planner.plan_query(q, "az", forced=True, provision=provision)
     state = {"question": q.standalone, "original_question": q.original, "filters": filters, "k": 10}
     state.update(retriever._preprocess(state))
     state.update(retriever._bm25(state))
@@ -64,8 +70,8 @@ def trace(retriever, documents, probe, *, scoped=False, rerank=True, provision=F
     fused = [doc.metadata["index"] for doc in state["candidates"]]
     result = {"query": q.standalone, "target": target, "filters": filters, "matching_ids": [chunk_id(retriever.chunks[i]) for i in sorted(matching)],
               "eligible_targets": len(matching & set(state["eligible"])), "tokens": state["query_tokens"],
-              "formal_variant": query_plan.formal_variant(q.standalone), "parts": [item.question for item in part.parts],
-              "route": query_plan.route_query(part.parts[0].question).filters, "direct_provisions": rank(state.get("direct_provisions", [])),
+              "formal_variant": planning.formal_variant(q.standalone), "parts": [item.question for item in part.parts],
+              "route": planning.route_query(part.parts[0].question).filters, "direct_provisions": rank(state.get("direct_provisions", [])),
               "bm25_full": rank(full_bm25), "dense_full": rank(full_dense), "bm25_branch": rank(state["lexical_rank"]),
               "dense_branch": rank(state["vector_rank"]), "rrf": rank(fused),
               "bge_shortlist": rank([doc.metadata["index"] for doc in shortlist(retriever, state)])}
@@ -73,7 +79,7 @@ def trace(retriever, documents, probe, *, scoped=False, rerank=True, provision=F
         state.update(retriever._rerank(state))
         result["after_bge"] = rank([doc.metadata["index"] for doc in state["candidates"]])
     hits = retriever._select_context(state)["hits"]
-    package = legal_evidence.assemble_evidence(query, hits, documents)
+    package = evidence.assemble_evidence(query, hits, documents)
     ids = set(result["matching_ids"])
     for name, hits in (("selected", hits), ("expanded", package.hits)):
         result[name] = next((i for i, hit in enumerate(hits, 1) if chunk_id(hit) in ids), None)
@@ -97,10 +103,10 @@ def main():
     staged = [hit for doc in staged_docs for hit in doc["chunks"]]
     if args.lexical_only:
         chunks = [*base, *staged]
-        bm25 = text_search.RetrievalBM25.from_chunks(chunks)
+        bm25 = RetrievalBM25.from_chunks(chunks)
         result = []
         for query, target, article, phrase in (SOURCE_PROBES[0], SOURCE_PROBES[3]):
-            tokens = text_search.lexical_query(query)[0]
+            tokens = lexical.lexical_query(query)[0]
             scores = bm25.get_scores(tokens)
             order = sorted(range(len(chunks)), key=lambda index: -scores[index])
             rows = []
@@ -117,7 +123,7 @@ def main():
         return
     index = build_index(base, staged)
     documents += staged_docs
-    legal_documents.link_references(documents)
+    link_references(documents)
     retriever = RankingRetriever([*base, *staged], index, False)
     retriever.provision_retrieval = args.provision
     rows = [trace(retriever, documents, probe, scoped=scoped, rerank=not args.skip_bge, provision=args.provision)

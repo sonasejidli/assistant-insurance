@@ -7,7 +7,9 @@ import json
 from pathlib import Path
 import re
 
-from App import legal_answers, verified_release
+from App.domain.answers import release
+from App.infrastructure.config import catalogs
+from App.infrastructure.llm import openrouter
 from evaluation.legal_answer_quality import inputs
 from evaluation.rag_run import load, save
 from evaluation.verified_adversarial import transport
@@ -21,7 +23,7 @@ SECRET = re.compile(r"(?i)bearer\s+\S+|(?:sk-|or-v1-)[\w-]{10,}|[\w.+-]+@[\w.-]+
 
 def prequalify(snapshot):
     dataset, corpus, *_ = inputs(snapshot)
-    configurations, _ = verified_release.configuration()
+    configurations, _ = catalogs.verified_release()
     cases = {item["id"]: item for item in dataset["cases"]}
     controls = {}
     for fixture in read(FIXTURES)["cases"]:
@@ -57,8 +59,8 @@ def prequalify(snapshot):
 
 
 def redact(text):
-    if legal_answers.API_KEY:
-        text = text.replace(legal_answers.API_KEY, "[redacted]")
+    if openrouter.API_KEY:
+        text = text.replace(openrouter.API_KEY, "[redacted]")
     return SECRET.sub("[redacted]", text)
 
 
@@ -101,9 +103,9 @@ def replay(capture):
         body = row["response"]
         notes = row["canonicalization"]
         if row["failure"]:
-            rebuilt = verified_release.abstain_on_failure(row["language"])
+            rebuilt = release.abstain_on_failure(row["language"])
         else:
-            rebuilt = verified_release.release(
+            rebuilt = release.release(
                 {"disclaimer": body["disclaimer"]}, row["generated_mode"], row["verifier"],
                 body["source_authority"], row["conflicts"], row["language"],
                 trusted_notices=notes["trusted_missing_information"], unresolved_parts=notes["unresolved_parts"])
