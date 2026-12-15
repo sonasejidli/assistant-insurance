@@ -424,7 +424,8 @@ def answer_question(question: str, hits: list[dict], language: str = "auto", mod
     if not API_KEY or not LLM_MODEL:
         raise RuntimeError("OPENROUTER_API_KEY and LLM_MODEL must be set")
     llm = ChatOpenRouter(model=LLM_MODEL, api_key=API_KEY, temperature=0, max_tokens=LLM_MAX_OUTPUT_TOKENS,
-                         **provider_options(API_KEY))
+                         # Hidden reasoning counts toward max_tokens and can leave no room for the answer.
+                         reasoning={"effort": "low"}, **provider_options(API_KEY))
     retry_instructions = (
         instructions + "\nFor this retry use at most three sentences, one per line. "
         "Ignore the earlier length target. Put a valid source marker at the end of every factual line. "

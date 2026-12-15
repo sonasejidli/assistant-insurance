@@ -1,0 +1,3 @@
+# Install in a separate environment: DeepEval pins older click and rich versions than the app uses.
+deepeval==4.3.7
+python-dotenv
