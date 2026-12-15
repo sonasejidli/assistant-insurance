@@ -54,6 +54,11 @@ class ArchitectureTests(unittest.TestCase):
     def test_layers_import_inward_only(self):
         self.assertEqual(violations(APP), [])
 
+    def test_only_the_retrieval_adapters_import_the_qdrant_client(self):
+        importers = {path.relative_to(APP).parent.as_posix() for path in APP.rglob("*.py") if ".venv" not in path.parts
+                     for module, _ in imported_modules(path) if module.split(".")[0] == "qdrant_client"}
+        self.assertEqual(importers, {"infrastructure/retrieval"})
+
     def test_outward_imports_are_detected(self):
         cases = {
             "domain/a.py": ["import pydantic", "from App.application import ports", "from App import settings",

@@ -178,7 +178,7 @@ See the [baseline reranking audit](evaluation/bge_reranking_audit.md) and [held-
 
 BM25 retains legal terms as surface tokens and adds distinct tokens for article and clause IDs, law numbers, amounts with currency, and percentages. Equivalent formats such as `5 000 manat` and `5000 AZN`, or `2,50 faiz` and `2.5%`, match the same value. Explicit article queries still use exact lookup.
 
-Docker Compose runs Qdrant with a persistent `qdrant-storage` volume. For a standalone API, set `QDRANT_URL` and optionally `QDRANT_API_KEY` to use a server, or set `QDRANT_PATH` for a persistent local index in a single process. Without either setting, the API uses in-memory Qdrant. The collection name uses `QDRANT_COLLECTION` as a prefix and changes with the corpus, metadata, or embedding model. Startup reuses complete collections and leaves earlier versions available.
+Docker Compose runs Qdrant with a persistent `qdrant-storage` volume. For a standalone API, set `QDRANT_URL` and optionally `QDRANT_API_KEY` to use a server, or set `QDRANT_PATH` for a persistent local index in a single process. Without either setting, the API uses in-memory Qdrant. The collection name uses `QDRANT_COLLECTION` as a prefix and changes with the corpus, metadata, or embedding model. Startup reuses complete collections and leaves earlier versions available. `QDRANT_TIMEOUT_SECONDS` (default 30) limits each indexing request. Indexing retries timeouts and temporary server errors; a search waits at most 5 seconds per attempt and retries once if the connection drops or the server is briefly unavailable.
 
 The existing PDF and text ingestion pipeline still preserves pages and legal hierarchy. It prefers sentence boundaries within a passage and uses `INDEX_CHUNK_CHARS` (default `1200`) as its character budget. The lexical and semantic branches run through LangGraph, followed by fusion, reranking, and evidence selection. Generation consumes the selected passages separately.
 
@@ -239,6 +239,15 @@ In a Python environment with the application's dependencies and PyTorch installe
 
 ```sh
 python -m unittest discover -s tests
+```
+
+The Qdrant integration tests run in memory and on a temporary local path. To run them against a server as well, start a disposable one and set `QDRANT_TEST_URL` (and `QDRANT_TEST_API_KEY` if it needs a key):
+
+```powershell
+docker run --rm -d --name qdrant-test -p 127.0.0.1:16333:6333 qdrant/qdrant:v1.18.0
+$env:QDRANT_TEST_URL = "http://127.0.0.1:16333"
+python -m unittest discover -s tests/infrastructure -t . -p "test_qdrant*.py"
+docker stop qdrant-test
 ```
 
 ## Security and Privacy

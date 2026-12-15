@@ -33,6 +33,9 @@ QDRANT_URL = os.getenv("QDRANT_URL", "")
 QDRANT_PATH = os.getenv("QDRANT_PATH", "")
 QDRANT_API_KEY = os.getenv("QDRANT_API_KEY", "")
 QDRANT_COLLECTION = os.getenv("QDRANT_COLLECTION", "insurance_chunks")
+QDRANT_TIMEOUT_SECONDS = int(os.getenv("QDRANT_TIMEOUT_SECONDS", "30"))
+if QDRANT_TIMEOUT_SECONDS < 1:
+    raise ValueError("QDRANT_TIMEOUT_SECONDS must be positive")
 INDEX_CHUNK_CHARS = int(os.getenv("INDEX_CHUNK_CHARS", "1200"))
 CONTEXTUAL_HEADERS, LEGAL_EVIDENCE, STRUCTURED_ANSWERS, LEGAL_FAITHFULNESS = (
     os.getenv(name, "").casefold() in {"1", "true", "yes"}

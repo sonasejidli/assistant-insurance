@@ -4,21 +4,56 @@ import logging
 import os
 import re
 from collections import defaultdict
+from itertools import takewhile
+from time import sleep
 from urllib.parse import quote
-from uuid import NAMESPACE_URL, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid5
 
+import httpx
 import numpy as np
 from qdrant_client import QdrantClient, models
-from qdrant_client.http.exceptions import UnexpectedResponse
+from qdrant_client.common.client_exceptions import ResourceExhaustedResponse
+from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
 from App.domain.fingerprint import fingerprint
 from App.domain.legal.documents import APP_METADATA
-from App.infrastructure.config.settings import QDRANT_API_KEY, QDRANT_COLLECTION, QDRANT_PATH, QDRANT_URL
+from App.infrastructure.config.settings import (
+    QDRANT_API_KEY, QDRANT_COLLECTION, QDRANT_PATH, QDRANT_TIMEOUT_SECONDS, QDRANT_URL,
+)
 from App.infrastructure.telemetry.startup import startup_stage
 
 
 log = logging.getLogger(__name__)
 BATCH_SIZE = 128
+# Vectors are uploaded after each encoding batch, so an interrupted build loses at most one batch.
+ENCODE_BATCH_SIZE = 512
+# A reader waits for a search, so it gets less time and fewer attempts than index building.
+SEARCH_TIMEOUT_SECONDS = 5
+SEARCH_RETRY_DELAYS = (0.2,)
+INDEX_RETRY_DELAYS = (0.5, 2.0, 5.0)
+
+
+def is_transient(exc: Exception) -> bool:
+    """Whether the same request may succeed shortly. Every request made here is safe to repeat."""
+    if isinstance(exc, UnexpectedResponse):
+        return exc.status_code in {429, 502, 503, 504}
+    if isinstance(exc, ResponseHandlingException):
+        return isinstance(exc.source, httpx.TransportError)
+    return isinstance(exc, ResourceExhaustedResponse)
+
+
+def with_retries(operation, *args, delays=INDEX_RETRY_DELAYS, retry_timeouts=True, **kwargs):
+    for delay in delays:
+        try:
+            return operation(*args, **kwargs)
+        except Exception as exc:
+            timed_out = isinstance(getattr(exc, "source", None), httpx.TimeoutException)
+            if not is_transient(exc) or (timed_out and not retry_timeouts):
+                raise
+            log.warning("Qdrant request failed (%s), retrying in %.1fs", type(getattr(exc, "source", exc)).__name__, delay,
+                        extra={"event": "qdrant_retry"})
+        sleep(delay)
+    return operation(*args, **kwargs)
 
 
 class QdrantIndex:
@@ -29,7 +64,8 @@ class QdrantIndex:
         self.dimensions = configuration["dimensions"]
         with startup_stage("qdrant_client"):
             if QDRANT_URL:
-                self.client = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY or None)
+                self.client = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY or None,
+                                           timeout=QDRANT_TIMEOUT_SECONDS)
             elif QDRANT_PATH:
                 self.client = QdrantClient(path=QDRANT_PATH)
             else:
@@ -98,10 +134,11 @@ class QdrantIndex:
         self.index_by_id = {point_id: index for index, ids in enumerate(self.ids_by_parent) for point_id in ids}
         if len(self.index_by_id) != len(payloads):
             raise ValueError("Qdrant indexing requires unique chunk IDs")
+        self._check_point_ids()
         version = fingerprint(["v2", self.embedding_fingerprint, texts, payloads])[:24]
         self.collection = f"{QDRANT_COLLECTION}_{version}"
         with startup_stage("qdrant_collection_lookup"):
-            exists = self.client.collection_exists(self.collection)
+            exists = with_retries(self.client.collection_exists, self.collection)
         expected_keys = {}
         for payload, text in zip(payloads, texts, strict=True):
             key = fingerprint([self.embedding_fingerprint, text])
@@ -129,27 +166,14 @@ class QdrantIndex:
             vectors = self._reuse_embeddings(set(text_by_key), exists)
         reused = len(vectors)
         missing = [key for key in text_by_key if key not in vectors]
-        if missing:
-            with startup_stage("embedding_generation", inputs=len(missing)):
-                embedded = np.asarray(embed([text_by_key[key] for key in missing], kind="passage"))
-            if embedded.shape != (len(missing), self.dimensions) or not np.isfinite(embedded).all():
-                raise ValueError("Passage encoder returned invalid vectors")
-            vectors.update(zip(missing, embedded, strict=True))
-        with startup_stage("qdrant_population", points=len(pending)):
-            if not exists:
-                try:
-                    # The encoder L2-normalizes embeddings, so dot product is cosine similarity.
-                    self.client.create_collection(self.collection, vectors_config=models.VectorParams(
-                        size=self.dimensions, distance=models.Distance.DOT,
-                    ), metadata=self.collection_metadata)
-                except UnexpectedResponse:
-                    if not self.client.collection_exists(self.collection) or not self._compatible(self.collection):
-                        raise
-            for start in range(0, len(pending), BATCH_SIZE):
-                points = [models.PointStruct(id=payload["chunk_id"],
-                                              vector=vectors[payload["embedding_key"]].tolist(), payload=payload)
-                          for payload, _ in pending[start:start + BATCH_SIZE]]
-                self.client.upsert(self.collection, points, wait=True)
+        uploaded = self._upload(pending, vectors)
+        for start in range(0, len(missing), ENCODE_BATCH_SIZE):
+            keys = missing[start:start + ENCODE_BATCH_SIZE]
+            with startup_stage("embedding_generation", inputs=len(keys), completed=start, total=len(missing)):
+                encoded = self._encode(embed, [text_by_key[key] for key in keys])
+            vectors.update(zip(keys, encoded, strict=True))
+            uploaded += self._upload(pending[uploaded:], vectors)
+            log.info("Indexed %d of %d new passages", start + len(keys), len(missing), extra={"event": "vector_index_progress"})
         with startup_stage("qdrant_final_validation", points=len(expected_keys)):
             if self._validate_collection(expected_keys) != expected_keys.keys():
                 raise RuntimeError(f"Incomplete vector index {self.collection}")
@@ -160,22 +184,70 @@ class QdrantIndex:
                         "uploaded_points": len(pending), "resumed_points": len(present),
                         "reused_vectors": reused, "encoded_vectors": len(missing)})
 
+    def _check_point_ids(self) -> None:
+        """Reject IDs that Qdrant refuses or rewrites before any text is encoded."""
+        for point_id in self.index_by_id:
+            try:
+                canonical = str(UUID(point_id))
+            except (ValueError, AttributeError, TypeError):
+                canonical = None
+            if canonical != point_id:
+                raise ValueError(f"Qdrant indexing requires lowercase UUID chunk IDs: {point_id!r}")
+
+    def _encode(self, embed, texts: list[str]) -> np.ndarray:
+        encoded = np.asarray(embed(texts, kind="passage"))
+        if encoded.shape != (len(texts), self.dimensions) or not np.isfinite(encoded).all():
+            raise ValueError("Passage encoder returned invalid vectors")
+        if not np.allclose(np.linalg.norm(encoded, axis=1), 1.0, atol=0.01):
+            raise ValueError("Passage encoder returned vectors that are not normalized, so scores would not be cosine similarity")
+        return encoded
+
+    def _upload(self, pending: list[tuple[dict, str]], vectors: dict[str, np.ndarray]) -> int:
+        """Upload passages up to the first one without a vector. Document order keeps the order of equal scores stable."""
+        points = [payload for payload, _ in takewhile(lambda item: item[0]["embedding_key"] in vectors, pending)]
+        if not points:
+            return 0
+        with startup_stage("qdrant_population", points=len(points)):
+            self._ensure_collection()
+            for start in range(0, len(points), BATCH_SIZE):
+                with_retries(self.client.upsert, self.collection, [
+                    models.PointStruct(id=payload["chunk_id"], vector=vectors[payload["embedding_key"]].tolist(),
+                                       payload=payload)
+                    for payload in points[start:start + BATCH_SIZE]
+                ], wait=True)
+        return len(points)
+
+    def _ensure_collection(self) -> None:
+        if with_retries(self.client.collection_exists, self.collection):
+            return
+        try:
+            # The encoder L2-normalizes embeddings, so dot product is cosine similarity.
+            with_retries(self.client.create_collection, self.collection, vectors_config=models.VectorParams(
+                size=self.dimensions, distance=models.Distance.DOT,
+            ), metadata=self.collection_metadata)
+        except UnexpectedResponse:
+            # Another process may have created it, or a timed-out attempt may have succeeded.
+            if (not with_retries(self.client.collection_exists, self.collection)
+                    or not self._compatible(self.collection)):
+                raise
+
     def _records(self, collection, fields, *, scroll_filter=None):
         offset = None
         while True:
-            records, offset = self.client.scroll(collection, limit=BATCH_SIZE, offset=offset,
-                                                 with_payload=fields, scroll_filter=scroll_filter)
+            records, offset = with_retries(self.client.scroll, collection, limit=BATCH_SIZE, offset=offset,
+                                           with_payload=fields, scroll_filter=scroll_filter)
             yield from records
             if offset is None:
                 break
 
     def _compatible(self, collection: str) -> bool:
-        config = self.client.get_collection(collection).config
+        config = with_retries(self.client.get_collection, collection).config
         vectors = config.params.vectors
         metadata = config.metadata or {}
         return (isinstance(vectors, models.VectorParams) and vectors.size == self.dimensions
                 and vectors.distance == models.Distance.DOT
-                and all(metadata.get(key) == value for key, value in self.collection_metadata.items()))
+                # The fingerprint covers the whole configuration. The stored copy may differ in JSON types.
+                and metadata.get("embedding_fingerprint") == self.embedding_fingerprint)
 
     def _validate_collection(self, expected_keys: dict[str, str]) -> set[str]:
         if not self._compatible(self.collection):
@@ -192,7 +264,7 @@ class QdrantIndex:
     def _reuse_embeddings(self, wanted: set[str], current_exists: bool) -> dict[str, np.ndarray]:
         collections = [self.collection] if current_exists else []
         pattern = re.compile(re.escape(QDRANT_COLLECTION) + r"_[0-9a-f]{24}")
-        collections.extend(item.name for item in self.client.get_collections().collections
+        collections.extend(item.name for item in with_retries(self.client.get_collections).collections
                            if item.name != self.collection and pattern.fullmatch(item.name))
         model_filter = models.Filter(must=[models.FieldCondition(
             key="embedding_fingerprint", match=models.MatchValue(value=self.embedding_fingerprint),
@@ -211,8 +283,8 @@ class QdrantIndex:
             ids = list(matching.values())
             keys_by_id = {point_id: key for key, point_id in matching.items()}
             for start in range(0, len(ids), BATCH_SIZE):
-                records = self.client.retrieve(collection, ids[start:start + BATCH_SIZE],
-                                               with_payload=False, with_vectors=True)
+                records = with_retries(self.client.retrieve, collection, ids[start:start + BATCH_SIZE],
+                                       with_payload=False, with_vectors=True)
                 for record in records:
                     if (isinstance(record.vector, list) and len(record.vector) == self.dimensions
                             and np.isfinite(record.vector).all()):
@@ -235,13 +307,18 @@ class QdrantIndex:
             query_filter = models.Filter(must=[models.HasIdCondition(has_id=ids)])
         # Extra child matches must not crowd distinct parents out of the requested rank.
         point_limit = min(point_count, limit + point_count - len(eligible))
-        points = self.client.query_points(
-            self.collection, query=vector, query_filter=query_filter, limit=point_limit,
+        points = with_retries(
+            self.client.query_points, self.collection, query=vector, query_filter=query_filter, limit=point_limit,
             search_params=models.SearchParams(exact=exact), with_payload=False, score_threshold=score_threshold,
+            timeout=SEARCH_TIMEOUT_SECONDS, delays=SEARCH_RETRY_DELAYS, retry_timeouts=False,
         ).points
         best = {}
         for point in points:
-            index = self.index_by_id[str(point.id)]
+            index = self.index_by_id.get(str(point.id))
+            if index is None:
+                log.warning("Ignoring a point that is not part of this index: %s", point.id,
+                            extra={"event": "unknown_vector_point"})
+                continue
             best[index] = max(best.get(index, float("-inf")), point.score)
         return sorted(best.items(), key=lambda item: (-item[1], item[0]))[:limit]
 

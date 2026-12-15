@@ -189,7 +189,7 @@ class TextRetrieverTests(RetrieverCase):
     def test_filter_applies_before_candidate_cutoff(self):
         chunks = [make_chunk(f"{index}.txt", str(index), None, f"document {index}",
                              "medical" if index == 39 else "social", "Law") for index in range(40)]
-        vectors = np.array([[1.0, 0.0]] * 39 + [[0.1, 0.0]], dtype="float32")
+        vectors = np.array([[1.0, 0.0]] * 39 + [[0.1, 0.99 ** 0.5]], dtype="float32")
         with patch.object(text_retriever, "load_chunks", return_value=chunks), patch.object(
             text_retriever, "embed", side_effect=lambda texts, kind: vectors if kind == "passage" else vectors[:1]
         ):
