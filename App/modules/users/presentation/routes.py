@@ -6,7 +6,8 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
-from App.modules.users.application.accounts import SESSION_AGE, Accounts
+from App.modules.users.application.accounts import Accounts
+from App.modules.users.domain.accounts import SESSION_AGE
 from App.modules.users.presentation.schemas import Credentials, Registration
 from App.shared.presentation.errors import translates_errors
 

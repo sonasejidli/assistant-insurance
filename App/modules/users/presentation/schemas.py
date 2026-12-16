@@ -2,7 +2,7 @@
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from App.modules.users.application.accounts import normalize_email
+from App.modules.users.domain.accounts import MIN_PASSWORD_LENGTH, normalize_email
 
 
 class Credentials(BaseModel):
@@ -17,4 +17,4 @@ class Credentials(BaseModel):
 
 
 class Registration(Credentials):
-    password: str = Field(min_length=8, max_length=128)
+    password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=128)

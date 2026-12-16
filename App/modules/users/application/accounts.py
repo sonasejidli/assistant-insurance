@@ -1,25 +1,12 @@
 """Email accounts and opaque session tokens."""
 
 import hashlib
-import re
 import secrets
 import time
 
 from App.modules.users.application.ports import AccountRepository, AccountStore
+from App.modules.users.domain.accounts import SESSION_AGE
 from App.shared.application.errors import Conflict, Unauthenticated
-
-
-SESSION_AGE = 7 * 24 * 60 * 60
-EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
-
-
-def normalize_email(value) -> str:
-    if not isinstance(value, str):
-        raise ValueError("invalid_email")
-    value = value.strip().lower()
-    if not EMAIL.fullmatch(value):
-        raise ValueError("invalid_email")
-    return value
 
 
 def digest(password: str, salt: bytes) -> bytes:
