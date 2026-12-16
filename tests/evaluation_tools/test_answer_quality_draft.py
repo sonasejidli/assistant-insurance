@@ -1,7 +1,7 @@
 from copy import deepcopy
 from unittest import TestCase
 
-from App.infrastructure.persistence.corpus import load_documents
+from App.modules.rag.infrastructure.persistence.corpus import load_documents
 from evaluation.gold_framework import read
 from evaluation.validate_answer_quality_draft import DRAFT, INDEX, validate
 

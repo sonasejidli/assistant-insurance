@@ -6,20 +6,20 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from App.application.services import evidence
-from App.bootstrap import query_planner
-from App.domain.language import lexical
-from App.domain.legal.documents import embedding_passage_text, link_references
-from App.domain.query import planning
-from App.infrastructure.retrieval import embeddings
-from App.infrastructure.retrieval.bm25 import RetrievalBM25
-from App.infrastructure.persistence.corpus import load_documents
-from App.domain.query.resolution import resolve_query
+from App.modules.rag.application.services import evidence
+from App.modules.rag.domain.language import lexical
+from App.modules.rag.domain.legal.documents import embedding_passage_text, link_references
+from App.modules.rag.domain.query import planning
+from App.modules.rag.domain.query.resolution import resolve_query
+from App.modules.rag.infrastructure.persistence.corpus import load_documents
+from App.modules.rag.infrastructure.retrieval import embeddings
+from App.modules.rag.infrastructure.retrieval.bm25 import RetrievalBM25
+from App.modules.rag.module import query_planner
 from evaluation.evaluate_bge_reranking import shortlist
 from evaluation.evaluate_platform import RankingRetriever, diagnostic_cases, read, write
 from evaluation.evaluate_real_insurance import FrozenIndex, chunk_id, read_archives, validate_dataset, verify_archives
 from evaluation.evaluate_reliability_followup import SOURCE_PROBES, compare_multipart
-from App.domain.fingerprint import fingerprint
+from App.modules.rag.domain.fingerprint import fingerprint
 
 
 def build_index(base, staged):

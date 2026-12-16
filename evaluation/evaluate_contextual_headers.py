@@ -10,10 +10,10 @@ from time import perf_counter
 import numpy as np
 import torch
 
-from App.domain.legal import documents
-from App.infrastructure.persistence import corpus
-from App.infrastructure.retrieval import embeddings
-from App.domain.query.resolution import resolve_query
+from App.modules.rag.domain.legal import documents
+from App.modules.rag.domain.query.resolution import resolve_query
+from App.modules.rag.infrastructure.persistence import corpus
+from App.modules.rag.infrastructure.retrieval import embeddings
 from evaluation.evaluate_real_insurance import chunk_id, quality
 
 

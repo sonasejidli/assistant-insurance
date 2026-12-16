@@ -1,7 +1,7 @@
 import unittest
 
-from App.presentation.schemas import CaseDates
-from App.domain.legal.source_authority import case_timeline, compare_periods
+from App.modules.rag.domain.legal.source_authority import case_timeline, compare_periods
+from App.modules.rag.presentation.schemas import CaseDates
 from evaluation.benchmark_source_authority_v2 import evaluate
 
 

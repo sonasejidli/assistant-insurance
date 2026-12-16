@@ -5,9 +5,9 @@ import json
 from pathlib import Path
 from collections import Counter
 
-from App.bootstrap import legal_answers
-from App.infrastructure.llm import openrouter
-from App.application.capture import current
+from App.modules.rag.application.capture import current
+from App.modules.rag.infrastructure.llm import openrouter
+from App.modules.rag.module import legal_answers
 from evaluation.verified_adversarial import FIXTURES, execute_attack, inputs, read
 
 

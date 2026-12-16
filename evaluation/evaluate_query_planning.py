@@ -10,12 +10,12 @@ from unittest.mock import patch
 
 import torch
 
-from App.bootstrap import query_planner
-from App.domain.language import lexical
-from App.domain.legal import passages
-from App.infrastructure.retrieval import bm25, embeddings, text_retriever
-from App.domain.query.resolution import resolve_query
-from App.application.options import RetrievalSettings
+from App.modules.rag.application.options import RetrievalSettings
+from App.modules.rag.domain.language import lexical
+from App.modules.rag.domain.legal import passages
+from App.modules.rag.domain.query.resolution import resolve_query
+from App.modules.rag.infrastructure.retrieval import bm25, embeddings, text_retriever
+from App.modules.rag.module import query_planner
 from evaluation.evaluate_real_insurance import chunk_id, quality, read_archives, validate_dataset, verify_archives
 
 

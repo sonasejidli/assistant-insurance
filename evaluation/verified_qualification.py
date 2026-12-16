@@ -7,9 +7,9 @@ import json
 from pathlib import Path
 import re
 
-from App.domain.answers import release
-from App.infrastructure.config import catalogs
-from App.infrastructure.llm import openrouter
+from App.modules.rag.domain.answers import release
+from App.modules.rag.infrastructure.config import catalogs
+from App.modules.rag.infrastructure.llm import openrouter
 from evaluation.legal_answer_quality import inputs
 from evaluation.rag_run import load, save
 from evaluation.verified_adversarial import transport

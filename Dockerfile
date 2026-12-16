@@ -46,10 +46,8 @@ WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /opt/hf /opt/hf
 COPY App/main.py App/bootstrap.py App/prepare_index.py ./App/
-COPY App/domain/ ./App/domain/
-COPY App/application/ ./App/application/
-COPY App/infrastructure/ ./App/infrastructure/
-COPY App/presentation/ ./App/presentation/
+COPY App/shared/ ./App/shared/
+COPY App/modules/ ./App/modules/
 COPY App/config/ ./App/config/
 COPY App/static/ ./App/static/
 COPY data/index/ ./data/index/

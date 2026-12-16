@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
-from App.bootstrap import gate
-from App.domain.answers import release
-from App.domain.legal import source_authority
+from App.modules.rag.domain.answers import release
+from App.modules.rag.domain.legal import source_authority
+from App.modules.rag.module import gate
 from evaluation.gold_framework import HERE, digest, read
 from evaluation.legal_answer_quality import inputs
 from evaluation.rag_run import load, save
@@ -55,7 +55,7 @@ def execute(fixture, base, corpus, enabled, *, transport=None, provider=None):
     ):
         row = capture_case(case, corpus["documents"], corpus["passages"], transport=transport, provider=provider)
         if not enabled:
-            from App.presentation.schemas import Question, ask_command
+            from App.modules.rag.presentation.schemas import Question, ask_command
             request = Question(question=case["query"], language="az", history=case.get("history", []),
                                case_dates=case.get("dates", {}))
             row["baseline_verifier"], _, _ = gate.verify(

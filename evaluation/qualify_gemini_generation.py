@@ -4,9 +4,9 @@ import json
 
 from pydantic import ValidationError
 
-from App.application.services import structured_answers
-from App.bootstrap import legal_answers
-from App.infrastructure.llm import gemini, openrouter
+from App.modules.rag.application.services import structured_answers
+from App.modules.rag.infrastructure.llm import gemini, openrouter
+from App.modules.rag.module import legal_answers
 from evaluation.verified_release_benchmark import execute, inputs
 
 

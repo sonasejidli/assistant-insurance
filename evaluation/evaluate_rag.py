@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from App.infrastructure.retrieval import text_retriever
+from App.modules.rag.infrastructure.retrieval import text_retriever
 
 
 def main():

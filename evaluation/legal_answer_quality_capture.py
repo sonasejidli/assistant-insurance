@@ -5,19 +5,19 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from xml.etree import ElementTree
 
-from App.application.capture import model_attempt, record, recording
+from App.modules.rag.application.capture import model_attempt, record, recording
 
 
 def capture_case(case, documents, aliases, *, transport=None, provider=None):
     import numpy as np
     from starlette.requests import Request
 
-    from App.application.options import RetrievalSettings
-    from App.application.use_cases import ask_question
-    from App.bootstrap import ask_use_case, legal_answers, options, query_planner, question_routes
-    from App.infrastructure.llm import openrouter
-    from App.infrastructure.retrieval import bm25, reranker, text_retriever
-    from App.presentation import schemas
+    from App.modules.rag.application.options import RetrievalSettings
+    from App.modules.rag.application.use_cases import ask_question
+    from App.modules.rag.module import ask_use_case, legal_answers, options, query_planner, question_routes
+    from App.modules.rag.infrastructure.llm import openrouter
+    from App.modules.rag.infrastructure.retrieval import bm25, reranker, text_retriever
+    from App.modules.rag.presentation import schemas
 
     chunks = [hit for doc in documents for hit in doc["chunks"]]
     fixture_order = [aliases[key] for key in case["dense_fixture"]]

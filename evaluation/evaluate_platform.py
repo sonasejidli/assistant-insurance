@@ -9,13 +9,13 @@ from statistics import mean
 from time import perf_counter
 from unittest.mock import patch
 
-from App.bootstrap import query_planner
-from App.domain.language import lexical
-from App.domain.legal import evidence, passages
-from App.domain.legal.documents import link_references
-from App.infrastructure.retrieval import embeddings
-from App.infrastructure.retrieval.bm25 import RetrievalBM25
-from App.domain.query.resolution import resolve_query
+from App.modules.rag.domain.language import lexical
+from App.modules.rag.domain.legal import evidence, passages
+from App.modules.rag.domain.legal.documents import link_references
+from App.modules.rag.domain.query.resolution import resolve_query
+from App.modules.rag.infrastructure.retrieval import embeddings
+from App.modules.rag.infrastructure.retrieval.bm25 import RetrievalBM25
+from App.modules.rag.module import query_planner
 from evaluation.benchmark_insurance import read_fixture
 from evaluation.build_real_insurance_dataset import digest
 from evaluation.evaluate_bge_reranking import shortlist, stage_quality

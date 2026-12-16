@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from langchain_core.documents import Document
 
-from App.infrastructure.retrieval import reranker, text_retriever
+from App.modules.rag.infrastructure.retrieval import reranker, text_retriever
 
 
 def main():

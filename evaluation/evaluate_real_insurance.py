@@ -14,12 +14,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from evaluation.benchmark_insurance import dcg
 from evaluation.build_real_insurance_dataset import digest
-from App.application.services import evidence, evidence_message, free_text_answers
-from App.domain.language import lexical
-from App.domain.legal import documents
-from App.infrastructure.retrieval import bm25, embeddings, reranker, text_retriever
-from App.domain.query.resolution import resolve_query
-from App.application.options import RetrievalSettings
+from App.modules.rag.application.options import RetrievalSettings
+from App.modules.rag.application.services import evidence, evidence_message, free_text_answers
+from App.modules.rag.domain.language import lexical
+from App.modules.rag.domain.legal import documents
+from App.modules.rag.domain.query.resolution import resolve_query
+from App.modules.rag.infrastructure.retrieval import bm25, embeddings, reranker, text_retriever
 
 
 HERE = Path(__file__).resolve().parent

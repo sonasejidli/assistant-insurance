@@ -8,10 +8,10 @@ from statistics import mean
 
 import torch
 
-from App.application.services import evidence
-from App.bootstrap import query_planner
-from App.domain.legal.documents import link_references
-from App.domain.query.resolution import resolve_query
+from App.modules.rag.application.services import evidence
+from App.modules.rag.domain.legal.documents import link_references
+from App.modules.rag.domain.query.resolution import resolve_query
+from App.modules.rag.module import query_planner
 from evaluation.evaluate_bge_reranking import shortlist
 from evaluation.evaluate_platform import RankingRetriever, diagnostic_cases, read, write
 from evaluation.evaluate_query_planning import ArchivedRetriever
@@ -75,7 +75,7 @@ def run_cases(retriever, documents, cases):
 
 
 def main():
-    from App.infrastructure.persistence.corpus import load_documents
+    from App.modules.rag.infrastructure.persistence.corpus import load_documents
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--bge", action="store_true")

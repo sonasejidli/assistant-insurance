@@ -1,0 +1,56 @@
+"""Find passages for a query without generating an answer."""
+
+from dataclasses import dataclass, field
+
+from App.modules.rag.application.ports import Retriever
+from App.modules.rag.application.services.query_planning import QueryPlanner, resolve_request
+from App.modules.rag.application.tracing import RequestTracer, event
+from App.modules.rag.domain.language.detection import detect_language
+from App.modules.rag.domain.language.lexical import article_number
+from App.modules.rag.domain.query.resolution import follow_up_clarification
+from App.shared.application.errors import InvalidRequest, ServiceUnavailable
+
+
+@dataclass(frozen=True)
+class SearchCommand:
+    question: str
+    limit: int
+    filters: dict = field(default_factory=dict)
+    article: str | None = None
+    language: str = "auto"
+    history: list[str] = field(default_factory=list)
+
+
+class SearchDocuments:
+    def __init__(self, planner: QueryPlanner, tracer: RequestTracer):
+        self.planner = planner
+        self.tracer = tracer
+
+    def __call__(self, command: SearchCommand, retriever: Retriever, *, client_request_id: str | None = None) -> dict:
+        return self.tracer.run("search_documents", lambda: self.search(command, retriever),
+                               client_request_id=client_request_id)
+
+    def search(self, command: SearchCommand, retriever: Retriever) -> dict:
+        text = command.question.strip()
+        if len(text) < 3:
+            raise InvalidRequest("Please enter a question of at least 3 characters.")
+        direct = bool(command.article or article_number(text))
+        resolution = resolve_request(text, command.history, direct_article=direct)
+        if resolution.standalone is None:
+            language = detect_language(text) if command.language == "auto" else command.language
+            return {"hits": [], "match_type": "clarification", "score": None, "intent": "clarification",
+                    "answer": follow_up_clarification(resolution.original, language), "language": language}
+        try:
+            experiments = self.planner.query_experiments()
+            planned = not direct and any(experiments.values())
+            plan = self.planner.plan_query(resolution, command.language, forced=True) if planned else None
+            if plan and plan.parts:
+                hits, score, _, _ = self.planner.retrieve_plan(retriever, plan, k=command.limit, filters=command.filters,
+                                                               **experiments)
+            else:
+                hits, score = retriever.search(resolution if resolution.standalone != text else text, k=command.limit,
+                                               filters=command.filters, article=command.article)
+        except Exception as exc:
+            event("retrieval_error", error_type=type(exc).__name__)
+            raise ServiceUnavailable("The search service is temporarily unavailable. Please try again.")
+        return {"hits": hits, "match_type": "article" if direct else "hybrid", "score": None if direct else score}

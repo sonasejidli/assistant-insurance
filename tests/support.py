@@ -7,9 +7,9 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from App.domain.legal import document_parser
-from App.infrastructure.config import catalogs  # noqa: F401  (installs the terminology and templates)
-from App.infrastructure.retrieval import qdrant_index, text_retriever
+from App.modules.rag.domain.legal import document_parser
+from App.modules.rag.infrastructure.config import catalogs  # noqa: F401  (installs the terminology and templates)
+from App.modules.rag.infrastructure.retrieval import qdrant_index, text_retriever
 
 
 # Tests build small indexes in memory unless they choose another kind of Qdrant.

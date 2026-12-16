@@ -6,7 +6,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from App import main
-from App.bootstrap import request_tracer
+from App.modules.rag.module import request_tracer
 from evaluation.archive_legal_source import archive
 from evaluation.check_quality_policy import validate
 from evaluation.evaluate_platform import answer_agreement, gold_approved, pending_answers, read, review_packet, ROOT

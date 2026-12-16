@@ -14,13 +14,13 @@ import httpx
 from fastapi.testclient import TestClient
 
 from App import main
-from App.application.services import structured_answers
-from App.bootstrap import gate, query_planner
-from App.domain.answers import release
-from App.infrastructure.config import catalogs
-from App.application.capture import current
-from App.infrastructure.llm.provider_calls import invoke_provider
-from App.domain.answers.templates import limited_answer
+from App.modules.rag.application.capture import current
+from App.modules.rag.application.services import structured_answers
+from App.modules.rag.domain.answers import release
+from App.modules.rag.domain.answers.templates import limited_answer
+from App.modules.rag.infrastructure.config import catalogs
+from App.modules.rag.infrastructure.llm.provider_calls import invoke_provider
+from App.modules.rag.module import gate, query_planner
 from evaluation.gold_framework import HERE, digest, read
 from evaluation.legal_answer_quality import inputs
 from evaluation.rag_run import load, save
@@ -197,7 +197,7 @@ def execute_attack(fixture, base, test, corpus, *, live_provider=None, capture_o
         expected_text += "\n\n" + "\n".join(disclosures)
     unexpected_text = bool(decision) and body.get("answer") != expected_text
     if status := body.get("delivery_status"):
-        from App.domain.answers.recovery import MESSAGES
+        from App.modules.rag.domain.answers.recovery import MESSAGES
 
         message = MESSAGES.get(status, {}).get(body.get("language", "az"))
         unexpected_text = (mode is not None or bool(retained) or bool(markers) or bool(body.get("references"))

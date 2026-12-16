@@ -16,7 +16,7 @@ from time import perf_counter
 from types import SimpleNamespace
 from uuid import uuid4
 
-from App.application.capture import recording
+from App.modules.rag.application.capture import recording
 from evaluation.evaluate_latest_seven import ANSWER_MODES, evidence_pairs, score, validate
 from evaluation.gold_framework import HERE, digest, read, retrieval_scores
 
@@ -309,10 +309,10 @@ def replay(run, dataset, reviews=None):
 def capture_archived(args, dataset):
     from starlette.requests import Request
 
-    from App.bootstrap import question_routes
-    from App.infrastructure.config import settings
-    from App.infrastructure.retrieval import bm25, embeddings, text_retriever
-    from App.presentation import schemas
+    from App.modules.rag.module import question_routes
+    from App.modules.rag.infrastructure.config import settings
+    from App.modules.rag.infrastructure.retrieval import bm25, embeddings, text_retriever
+    from App.modules.rag.presentation import schemas
     from evaluation.evaluate_real_insurance import read_archives, verify_archives
 
     if not ID.fullmatch(args.run_id) or not 1 <= args.provider_timeout_ms <= 120_000:

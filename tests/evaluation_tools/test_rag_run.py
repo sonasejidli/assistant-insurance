@@ -8,13 +8,13 @@ from unittest.mock import patch
 import numpy as np
 from starlette.requests import Request
 
-from App.application.options import RetrievalSettings
-from App.bootstrap import options, query_planner, question_routes
-from App.infrastructure.llm import openrouter
-from App.infrastructure.retrieval import bm25, text_retriever
-from App.presentation import schemas
-from App.application.capture import record, recording
-from App.application.tracing import stage_timing
+from App.modules.rag.application.capture import record, recording
+from App.modules.rag.application.options import RetrievalSettings
+from App.modules.rag.application.tracing import stage_timing
+from App.modules.rag.infrastructure.llm import openrouter
+from App.modules.rag.infrastructure.retrieval import bm25, text_retriever
+from App.modules.rag.module import options, query_planner, question_routes
+from App.modules.rag.presentation import schemas
 from evaluation.gold_framework import read
 from evaluation.rag_run import DRAFT, capture_run, evaluate_case, load, replay, save
 

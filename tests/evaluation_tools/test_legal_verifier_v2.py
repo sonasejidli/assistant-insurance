@@ -1,6 +1,6 @@
 import unittest
 
-from App.domain.legal.scope_verifier import temporal_check
+from App.modules.rag.domain.legal.scope_verifier import temporal_check
 from evaluation.benchmark_legal_verifier import CORPUS
 from evaluation.compare_legal_verifiers import EXTENSION, POLICY, compare, compare_case
 from evaluation.gold_framework import read

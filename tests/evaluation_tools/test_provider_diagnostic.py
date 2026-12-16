@@ -4,8 +4,8 @@ from unittest.mock import patch
 import httpx
 
 from evaluation.provider_diagnostic import classify, safe_metadata
-from App.application.services.structured_answers import TruncatedProviderOutput
-from App.infrastructure.llm import openrouter
+from App.modules.rag.application.services.structured_answers import TruncatedProviderOutput
+from App.modules.rag.infrastructure.llm import openrouter
 from evaluation.verified_adversarial import transport
 from evaluation.verified_release_benchmark import execute, inputs
 

@@ -148,35 +148,31 @@ After RRF, `BAAI/bge-reranker-v2-m3` scores a shortlist against the same standal
 
 Run `python evaluation/evaluate_reranker.py` to reproduce the Azerbaijani evaluation. On nine synthetic questions with three closely related candidates each, the relevant passage ranked first on 5/9 with RRF, 8/9 with the text-only cross-encoder, and 9/9 with the contextual cross-encoder. MRR was 0.778, 0.944, and 1.000 respectively. Law metadata resolved the case with identical wording in different insurance rules. This measures passage ordering within the labeled candidate sets. Production relevance remains unverified.
 
-The [Azerbaijani insurance retrieval benchmark](evaluation/insurance_benchmark_report.md) compares seven retrieval configurations across 108 labeled queries. Run `python evaluation/benchmark_insurance.py` to regenerate the quality, latency, and salary-threshold results using local Qdrant and the configured embedding and reranking models.
+The Azerbaijani insurance retrieval benchmark compares seven retrieval configurations across 108 labeled queries. Run `python evaluation/benchmark_insurance.py` to regenerate the quality, latency, and salary-threshold results using local Qdrant and the configured embedding and reranking models.
 
-The [paired before-and-after benchmark](evaluation/insurance_before_after_report.md) holds the original fixture and models constant while comparing the older retrieval path with tokenizer-aware children and shared follow-up resolution. Run `python evaluation/compare_insurance_retrieval.py` to regenerate the measured report and per-query results in isolated in-memory indexes.
+The paired before-and-after benchmark holds the original fixture and models constant while comparing the older retrieval path with tokenizer-aware children and shared follow-up resolution. Run `python evaluation/compare_insurance_retrieval.py` to regenerate the measured report and per-query results in isolated in-memory indexes.
 
-The [real-corpus evaluation](evaluation/real_insurance_review_guide.md) is a separate 164-query Azerbaijani dataset. The draft judgments reference frozen indexed passages and require domain-expert approval for final scores.
+The real-corpus evaluation is a separate 164-query Azerbaijani dataset. The draft judgments reference frozen indexed passages and require domain-expert approval for final scores.
 
 The [gold evaluation and calibration report](evaluation/gold_framework_report.md) records source verification, pending reviews, draft metrics, and commands for paired scoring and held-out calibration.
 
-The [expert annotation workflow](evaluation/expert_review_workflow.md) provides independent review and adjudication forms, a coverage report, and versioned calibration split instructions.
+The expert annotation workflow (`evaluation/expert_review.py`) provides independent review and adjudication forms, a coverage report, and versioned calibration split instructions.
 
 The [local expert review dashboard](evaluation/review_dashboard_guide.md) provides role-based review, progress tracking, and exports for the existing gold release gate.
 
 The [Phase 1 query-understanding layer](evaluation/query_planning_report.md) documents intent routes, conservative multipart planning, topic routing, and opt-in LLM and HyDE experiments. The retrieval experiments are disabled by default and use the same public API and citation fields.
 
-The [legal evidence report](evaluation/legal_evidence_report.md) covers contextual headers, verified cross-references, version awareness, and opt-in structured answers. It includes the paired header experiment, rollout flags, and the human-reviewed faithfulness calibration input format.
+Contextual headers, verified cross-references, version awareness and structured answers are opt-in. Each is controlled by an environment flag that defaults to off.
 
 The [platform readiness review](evaluation/platform_readiness.md) documents the evaluation workflows, privacy-preserving tracing, source coverage, and release gates.
 
-The [reliability follow-up report](evaluation/reliability_followup.md) records the multipart and answer-guard experiments, the opt-in authoritative-source overlay, and the 93-page OCR recovery.
-
 The [passage retrieval trace](evaluation/passage_retrieval_root_cause.md) documents the Civil Code and tariff failures, the opt-in provision branch, and the multipart completeness checks.
-
-The [multipart evidence completion report](evaluation/multipart_completion_report.md) documents `LEGAL_MULTIPART_COVERAGE`, the six-case regression suite, and passage-level attribution.
 
 The current reranker already uses BGE. `RERANK_MODE=baseline` retains the original scoring path. Set `RERANK_MODE=bge_safe` to opt into token-checked scoring with bounded overlapping passage windows. The strongest window score ranks the complete original parent, and the full parent remains available to context assembly and citation. The same model selection variable, `RERANK_MODEL`, applies to both policies. Rebuild the Docker image before using a different model so its weights are cached for offline runtime.
 
 The experimental path supports `RERANK_BATCH_SIZE` (default 8) and `RERANK_MAX_TOKENS` (default 512, capped by the actual model and tokenizer limits). `RERANK_DEVICE` can be set to `cpu` or a supported GPU device such as `cuda:0`. A CUDA-capable runtime and Torch build are needed for GPU inference. `RERANK_TOP_K` controls the scoring shortlist and `RETRIEVAL_TOP_K` controls the default result count. The existing explicit `/search` limit continues to override the default.
 
-See the [baseline reranking audit](evaluation/bge_reranking_audit.md) and [held-out BGE policy experiment](evaluation/bge_reranking_report.md). The experimental comparison uses frozen source labels and an isolated archive export from the [real-corpus evaluation](evaluation/real_insurance_review_guide.md).
+`evaluation/evaluate_bge_reranking.py` compares the policies. It uses frozen source labels and an isolated archive export from the real-corpus evaluation.
 
 BM25 retains legal terms as surface tokens and adds distinct tokens for article and clause IDs, law numbers, amounts with currency, and percentages. Equivalent formats such as `5 000 manat` and `5000 AZN`, or `2,50 faiz` and `2.5%`, match the same value. Explicit article queries still use exact lookup.
 
@@ -184,7 +180,7 @@ Docker Compose runs Qdrant with a persistent `qdrant-storage` volume. For a stan
 
 The existing PDF and text ingestion pipeline still preserves pages and legal hierarchy. It prefers sentence boundaries within a passage and uses `INDEX_CHUNK_CHARS` (default `1200`) as its character budget. The lexical and semantic branches run through LangGraph, followed by fusion, reranking, and evidence selection. Generation consumes the selected passages separately.
 
-Before vector indexing, the active embedding tokenizer counts each full input, including the title, prefix, and special tokens. `EMBED_TARGET_TOKENS=0` uses the model's effective limit (512 for multilingual E5). A positive target can lower that budget. `EMBED_OVERLAP_TOKENS` defaults to 24 and caps the repeated context where a complete clause segment or word sequence fits. Oversized parents become vector-only child excerpts. The splitter prefers subsection, sentence, and semicolon boundaries and falls back to whole words when needed. It preserves each parent's page and legal metadata and logs old and new token counts, plus heuristic markers for legal information in the formerly omitted text. See the [embedding truncation evaluation](evaluation/embedding_truncation_report.md) for corpus results and target selection.
+Before vector indexing, the active embedding tokenizer counts each full input, including the title, prefix, and special tokens. `EMBED_TARGET_TOKENS=0` uses the model's effective limit (512 for multilingual E5). A positive target can lower that budget. `EMBED_OVERLAP_TOKENS` defaults to 24 and caps the repeated context where a complete clause segment or word sequence fits. Oversized parents become vector-only child excerpts. The splitter prefers subsection, sentence, and semicolon boundaries and falls back to whole words when needed. It preserves each parent's page and legal metadata and logs old and new token counts, plus heuristic markers for legal information in the formerly omitted text. `evaluation/evaluate_embedding_truncation.py` measures the effect on the corpus.
 
 Qdrant ranks a parent by its best matching child. Parent IDs remain valid and each child records its offsets into the full passage. BM25, reranking, citations, and answer generation continue to use the complete parent passage. The passage encoder rejects input that would exceed the model limit.
 
@@ -280,7 +276,7 @@ The Qdrant integration tests run in memory and on a temporary local path. To run
 ```powershell
 docker run --rm -d --name qdrant-test -p 127.0.0.1:16333:6333 qdrant/qdrant:v1.18.0
 $env:QDRANT_TEST_URL = "http://127.0.0.1:16333"
-python -m unittest discover -s tests/infrastructure -t . -p "test_qdrant*.py"
+python -m unittest discover -s tests/rag/infrastructure -t . -p "test_qdrant*.py"
 docker stop qdrant-test
 ```
 
@@ -296,23 +292,38 @@ Tests that need the server carry the `@integration` marker from `tests/support.p
 
 ## Project Structure
 
+The backend is a modular monolith: one deployment, split into modules that each have their own layers.
+
 ```text
 App/
   main.py            ASGI entry point (uvicorn App.main:app)
-  bootstrap.py       Composition root: builds every adapter and use case
+  bootstrap.py       Composition root: connects the modules
   prepare_index.py   Command that prepares the vector index and cleans up old ones
-  domain/            Legal, language, query and answer rules (standard library only)
-  application/       Use cases, services and the ports they depend on
-  infrastructure/    Settings, model providers, retrieval, storage and telemetry
-  presentation/      FastAPI routes, request schemas and error translation
+  modules/
+    users/           Accounts and sessions
+    premiums/        Premium calculator
+    rag/             Questions, search, documents and the vector index
+  shared/            Errors and environment loading used by every module
   config/            Terminology, reply templates and release policy (JSON)
   static/            Built-in web page
 frontend/            React interface
 evaluation/          Benchmarks, reviews and answer scoring
 data/                Legal documents and source versions
-tests/               Tests, in one folder per layer
+tests/               Tests, in one folder per module and layer
 Dockerfile           Application image definition
 docker-compose.yml   Local container configuration
 ```
 
-Dependencies point inward: presentation and infrastructure use application and domain, application uses domain, and domain uses neither. Only `main.py`, `bootstrap.py` and `prepare_index.py` connect all layers. `tests/test_architecture.py` fails when an import breaks this rule.
+Inside a module:
+
+```text
+module.py            Public interface. Builds the module and is the only file other code imports.
+domain/              Business rules (standard library only)
+application/         Use cases and the ports they depend on
+infrastructure/      Adapters for storage, models and settings
+presentation/        FastAPI routes and request schemas
+```
+
+Dependencies point inward: presentation and infrastructure use application and domain, application uses domain, and domain uses neither. Modules never import each other. `bootstrap.py` passes a module what it needs from another one, such as the disclaimer text that the calculator gets from `rag`. `rag/prepare_index.py` is the second public file of `rag`.
+
+To add a module, create its folder, add it to `bootstrap.py` and register it in `PUBLIC` in `tests/test_architecture.py`. That test fails when an import crosses a module or layer boundary.

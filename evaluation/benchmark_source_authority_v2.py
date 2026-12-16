@@ -5,7 +5,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-from App.infrastructure.config import catalogs
+from App.modules.rag.infrastructure.config import catalogs
 from evaluation import benchmark_source_authority as v1
 from evaluation.gold_framework import HERE, digest, read
 

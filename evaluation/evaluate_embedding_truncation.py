@@ -12,8 +12,8 @@ from qdrant_client import models
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from App.infrastructure.retrieval import embeddings
-from App.infrastructure.retrieval.text_retriever import TextRetriever
+from App.modules.rag.infrastructure.retrieval import embeddings
+from App.modules.rag.infrastructure.retrieval.text_retriever import TextRetriever
 
 
 BOOK = "Sığorta kitab.pdf"

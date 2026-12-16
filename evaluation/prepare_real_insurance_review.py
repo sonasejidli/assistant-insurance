@@ -60,8 +60,8 @@ def answer_packet(dataset, results, documents, ids, generate):
         if item["covered"] and not has_required:
             row["status"] = "blocked_by_missing_evidence"
         elif generate:
-            from App.bootstrap import text_answers
-            from App.domain.answers import citations
+            from App.modules.rag.module import text_answers
+            from App.modules.rag.domain.answers import citations
 
             hits = [by_id[key] for key in assembled]
             start = perf_counter()

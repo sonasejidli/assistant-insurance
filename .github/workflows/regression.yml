@@ -30,7 +30,7 @@ jobs:
           QDRANT_TEST_REQUIRED: '1'
       - run: python -m evaluation.evaluate_platform ci --output ci-retrieval.json
       - run: >-
-          python -c "from App.infrastructure.config import settings as s;
+          python -c "from App.modules.rag.infrastructure.config import settings as s;
           assert not any((s.CONTEXTUAL_HEADERS,s.LEGAL_EVIDENCE,s.STRUCTURED_ANSWERS,s.LEGAL_FAITHFULNESS,
           s.QUERY_DECOMPOSITION,s.QUERY_ROUTING,s.QUERY_EXPANSION,s.QUERY_HYDE,s.LEGAL_RETRIEVAL_V2,
           s.LEGAL_CLAIM_GUARDS,s.STAGED_LEGAL_SOURCES,s.LEGAL_PROVISION_RETRIEVAL,s.LEGAL_MULTIPART_COVERAGE)); assert s.RERANK_MODE == 'baseline'"

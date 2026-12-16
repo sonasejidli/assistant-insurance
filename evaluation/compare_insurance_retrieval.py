@@ -9,10 +9,10 @@ import numpy as np
 import torch
 
 from benchmark_insurance import latency, measure, metrics, read_fixture
-from App.domain.language import lexical
-from App.infrastructure.retrieval import embeddings, qdrant_index, reranker, text_retriever
-from App.domain.query.resolution import QueryResolution, resolve_query
-from App.application.options import RetrievalSettings
+from App.modules.rag.application.options import RetrievalSettings
+from App.modules.rag.domain.language import lexical
+from App.modules.rag.domain.query.resolution import QueryResolution, resolve_query
+from App.modules.rag.infrastructure.retrieval import embeddings, qdrant_index, reranker, text_retriever
 
 
 def supplemental_fixture():

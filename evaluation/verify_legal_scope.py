@@ -7,8 +7,8 @@ import re
 from statistics import mean
 from xml.etree import ElementTree
 
-from App.domain.language.azerbaijani import normalize_az
-from App.domain.legal.scope_verifier import MARKER, answer_hash, normalize_xml_text, source_registry
+from App.modules.rag.domain.language.azerbaijani import normalize_az
+from App.modules.rag.domain.legal.scope_verifier import MARKER, answer_hash, normalize_xml_text, source_registry
 from evaluation.evaluate_latest_seven import validate
 from evaluation.gold_framework import HERE, digest, read
 from evaluation.rag_run import DRAFT

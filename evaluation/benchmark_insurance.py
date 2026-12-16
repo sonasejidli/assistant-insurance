@@ -17,12 +17,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 
-from App.domain.language import lexical, terminology
-from App.domain.legal import documents
-from App.infrastructure.retrieval import bm25, qdrant_index, reranker, text_retriever
-from App.domain.language.azerbaijani import surface_tokens
-from App.application.options import RetrievalSettings
-from App.infrastructure.config.settings import BM25_B, BM25_K1, EMBED_MODEL, RERANK_MODEL
+from App.modules.rag.application.options import RetrievalSettings
+from App.modules.rag.domain.language import lexical, terminology
+from App.modules.rag.domain.language.azerbaijani import surface_tokens
+from App.modules.rag.domain.legal import documents
+from App.modules.rag.infrastructure.config.settings import BM25_B, BM25_K1, EMBED_MODEL, RERANK_MODEL
+from App.modules.rag.infrastructure.retrieval import bm25, qdrant_index, reranker, text_retriever
 
 HERE = Path(__file__).resolve().parent
 CONFIGS = {

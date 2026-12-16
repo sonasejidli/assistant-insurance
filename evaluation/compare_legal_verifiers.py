@@ -5,8 +5,8 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-from App.domain.legal.scope_verifier import verify_case as verify_v2
-from App.infrastructure.config.catalogs import CONFIG
+from App.modules.rag.domain.legal.scope_verifier import verify_case as verify_v2
+from App.modules.rag.infrastructure.config.catalogs import CONFIG
 from evaluation.benchmark_legal_verifier import CORPUS, check_corpus, run_case, summarize
 from evaluation.gold_framework import HERE, digest, read
 from evaluation.verify_legal_scope import verify_case as verify_v1

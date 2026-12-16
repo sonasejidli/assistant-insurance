@@ -7,8 +7,8 @@ from pathlib import Path
 import re
 from statistics import mean
 
-from App.domain.language.azerbaijani import normalize_az
-from App.domain.legal.scope_verifier import MARKER, answer_hash, normalize_xml_text, source_registry, verify_case
+from App.modules.rag.domain.language.azerbaijani import normalize_az
+from App.modules.rag.domain.legal.scope_verifier import MARKER, answer_hash, normalize_xml_text, source_registry, verify_case
 from evaluation.benchmark_source_authority import ROOT as SOURCE_ROOT, check_snapshot
 from evaluation.compare_legal_verifiers import POLICY
 from evaluation.gold_framework import HERE, digest, read, retrieval_scores
