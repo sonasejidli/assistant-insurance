@@ -1,7 +1,8 @@
-"""The dependency rule: imports between layers point inward only."""
+"""The dependency rule: imports between layers point inward only. Also keeps deployment versions in step."""
 
 import ast
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -48,6 +49,17 @@ def violations(app):
                 if not valid:
                     found.append(f"{path.relative_to(app).as_posix()}:{line} imports {module}")
     return found
+
+
+class DeploymentTests(unittest.TestCase):
+    def test_ci_and_production_use_the_same_qdrant_version_as_the_client(self):
+        root = APP.parent
+        pattern = r"image: (qdrant/qdrant:v([\d.]+)@sha256:[0-9a-f]{64})\n"
+        images = {tuple(found) for name in ("docker-compose.yml", ".github/workflows/regression.yml")
+                  for found in re.findall(pattern, (root / name).read_text(encoding="utf-8"))}
+        self.assertEqual(len(images), 1)
+        (_, version), = images
+        self.assertIn(f"qdrant-client=={version} ", (APP / "requirements.lock").read_text(encoding="utf-8"))
 
 
 class ArchitectureTests(unittest.TestCase):
