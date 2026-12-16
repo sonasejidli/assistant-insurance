@@ -19,10 +19,10 @@ import numpy as np
 from qdrant_client import QdrantClient, models
 from qdrant_client.http.exceptions import UnexpectedResponse
 
-from App.infrastructure.retrieval import qdrant_index
+from App.infrastructure.retrieval import qdrant_collections, qdrant_index
 from App.infrastructure.retrieval.embeddings import PassageInput
 from evaluation.export_real_insurance_snapshot import export_archives
-from tests.support import TEST_CONFIGURATION
+from tests.support import TEST_CONFIGURATION, integration
 
 
 SERVER = os.getenv("QDRANT_TEST_URL", "")
@@ -51,6 +51,7 @@ class QdrantBehaviour:
 
     def build(self, items=None, encoder=encode, configuration=TEST_CONFIGURATION, **kwargs):
         items = chunks() if items is None else items
+        kwargs.setdefault("build", True)
         index = qdrant_index.QdrantIndex(items, [item["text"] for item in items], encoder,
                                          configuration=configuration, **kwargs)
         self.addCleanup(index.close)
@@ -177,6 +178,56 @@ class PersistentBehaviour(QdrantBehaviour):
         self.assert_ranking(second.search([1.0, 0.0], [0, 1], 2), [(1, 1.0), (0, 0.8)])
 
 
+    def collections(self, index):
+        with patch.object(qdrant_collections, "QDRANT_COLLECTION", self.prefix):
+            return {item["name"]: (item["role"], item["points"]) for item in qdrant_collections.overview(index.client)}
+
+    def activate(self, index):
+        with patch.object(qdrant_collections, "QDRANT_COLLECTION", self.prefix):
+            return qdrant_collections.activate(index.client, index.collection)
+
+    def test_alias_switches_only_when_asked_and_remembers_the_previous_collection(self):
+        first = self.build()
+        self.assertEqual(self.collections(first), {first.collection: ("old", 4)})
+        self.assertIsNone(self.activate(first))
+        self.assertIsNone(self.activate(first))
+        first.close()
+        second = self.build(chunks(("Tibbi sığorta",)))
+        self.assertEqual(self.collections(second), {first.collection: ("active", 4), second.collection: ("old", 1)})
+        self.assertEqual(self.activate(second), first.collection)
+        self.assertEqual(self.collections(second), {first.collection: ("previous", 4), second.collection: ("active", 1)})
+        self.assertEqual(second.client.count(f"{self.prefix}_active").count, 1)
+        second.close()
+        third = self.build(chunks(("Həyat sığortası", "Tibbi sığorta")))
+        self.assertEqual(self.activate(third), second.collection)
+        self.assertEqual(self.collections(third), {
+            first.collection: ("old", 4), second.collection: ("previous", 1), third.collection: ("active", 2)})
+
+    def test_cleanup_deletes_only_this_applications_old_collections(self):
+        indexes = []
+        for texts in (("İcbari sığorta",), ("Tibbi sığorta",), ("Həyat sığortası",)):
+            if indexes:
+                indexes[-1].close()
+            indexes.append(self.build(chunks(texts)))
+            self.activate(indexes[-1])
+        first, second, third = indexes
+        other = f"{self.prefix}_notes"
+        third.client.create_collection(other, vectors_config=models.VectorParams(size=2, distance=models.Distance.DOT))
+        with patch.object(qdrant_collections, "QDRANT_COLLECTION", self.prefix):
+            self.assertEqual(qdrant_collections.delete_old(third.client), [first.collection])
+            self.assertEqual(qdrant_collections.delete_old(third.client), [])
+        self.assertEqual({item.name for item in third.client.get_collections().collections if item.name.startswith(self.prefix)},
+                         {second.collection, third.collection, other})
+        self.assertEqual(len(third.search([1.0, 0.0], [0], 1)), 1)
+
+    def test_cleanup_refuses_without_an_active_collection(self):
+        index = self.build()
+        with (patch.object(qdrant_collections, "QDRANT_COLLECTION", self.prefix),
+              self.assertRaisesRegex(RuntimeError, "nothing was deleted")):
+            qdrant_collections.delete_old(index.client)
+        self.assertEqual(len(self.collections(index)), 1)
+
+
 class InMemoryQdrantTests(QdrantBehaviour, unittest.TestCase):
     pass
 
@@ -190,9 +241,13 @@ class LocalPathQdrantTests(PersistentBehaviour, unittest.TestCase):
         self.enterContext(patch.object(qdrant_index, "QDRANT_PATH", folder))
 
 
-@unittest.skipUnless(SERVER, "Set QDRANT_TEST_URL to run against a Qdrant server")
+@integration
 class ServerQdrantTests(PersistentBehaviour, unittest.TestCase):
     mode, url = "server", SERVER
+
+    @classmethod
+    def setUpClass(cls):
+        httpx.get(f"{SERVER}/readyz", timeout=5).raise_for_status()  # one clear error instead of many slow ones
 
     def setUp(self):
         super().setUp()
@@ -204,6 +259,36 @@ class ServerQdrantTests(PersistentBehaviour, unittest.TestCase):
             if item.name.startswith(self.prefix + "_"):
                 client.delete_collection(item.name)
         client.close()
+
+    def test_old_index_answers_while_a_new_one_is_built_and_after_the_switch(self):
+        running = self.build()
+        self.activate(running)
+        answers = []
+
+        def encode_while_searching(texts, kind):
+            answers.append(running.search([1.0, 0.0], [0, 1, 2, 3], 2))
+            return encode(texts, kind)
+
+        with patch.object(qdrant_index, "ENCODE_BATCH_SIZE", 1):
+            new = self.build(chunks(("Yeni mətn", "Başqa mətn", "Üçüncü mətn")), encode_while_searching)
+        self.activate(new)
+        answers.append(running.search([1.0, 0.0], [0, 1, 2, 3], 2))
+        self.assertEqual(len(answers), 4)
+        for answer in answers:
+            self.assert_ranking(answer, [(0, 1.0), (1, 0.8)])
+
+    def test_api_start_serves_the_active_index_after_a_library_change(self):
+        configuration = {**TEST_CONFIGURATION, "encoding": {"libraries": {"torch": "1"}}}
+        active = self.build(configuration=configuration)
+        self.activate(active)
+        unused = Mock(side_effect=AssertionError("encoded"))
+        with self.assertLogs(qdrant_index.log, "ERROR"):
+            index = self.build(encoder=unused, build=None,
+                               configuration={**configuration, "encoding": {"libraries": {"torch": "2"}}})
+        self.assertEqual(index.collection, active.collection)
+        self.assert_ranking(index.search([1.0, 0.0], [0, 1, 2, 3], 1), [(0, 1.0)])
+        with self.assertLogs(qdrant_index.log, "ERROR"), self.assertRaises(qdrant_index.IndexNotReady):
+            self.build(encoder=unused, build=None, configuration={**configuration, "model_repository": "other"})
 
     def test_interrupted_connection_during_upload_recovers(self):
         send, uploads = httpx.Client.send, []

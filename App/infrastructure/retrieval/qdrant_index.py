@@ -1,5 +1,6 @@
 """Qdrant-backed semantic index for a versioned corpus of legal passages."""
 
+import json
 import logging
 import os
 import re
@@ -32,6 +33,12 @@ ENCODE_BATCH_SIZE = 512
 SEARCH_TIMEOUT_SECONDS = 5
 SEARCH_RETRY_DELAYS = (0.2,)
 INDEX_RETRY_DELAYS = (0.5, 2.0, 5.0)
+# Alias suffixes for the collection in use and the one it replaced.
+ACTIVE, PREVIOUS = "active", "previous"
+
+
+class IndexNotReady(RuntimeError):
+    """The index for this application version has not been prepared."""
 
 
 def is_transient(exc: Exception) -> bool:
@@ -77,14 +84,43 @@ def connect(mode: str) -> QdrantClient:
     return client
 
 
+def aliases(client: QdrantClient) -> dict[str, str]:
+    """Return the collection behind each of this application's aliases."""
+    names = {f"{QDRANT_COLLECTION}_{role}": role for role in (ACTIVE, PREVIOUS)}
+    return {names[item.alias_name]: item.collection_name for item in with_retries(client.get_aliases).aliases
+            if item.alias_name in names}
+
+
+def differences(stored: dict, current: dict, path: str = "") -> dict[str, tuple]:
+    """Map each changed setting to its stored and current value."""
+    changed = {}
+    for key in sorted(stored.keys() | current.keys()):
+        old, new = stored.get(key), current.get(key)
+        if isinstance(old, dict) and isinstance(new, dict):
+            changed.update(differences(old, new, f"{path}{key}."))
+        elif old != new:
+            changed[path + key] = (old, new)
+    return changed
+
+
 class QdrantIndex:
-    def __init__(self, chunks, texts, embed, *, configuration, passages=None):
+    """Vector search over one collection.
+
+    An index on a server is only built when `build` is set, because building takes long and the API must not wait for it.
+    `python -m App.prepare_index` does that. Local and in-memory indexes are built on first use.
+    """
+
+    def __init__(self, chunks, texts, embed, *, configuration, passages=None, build=None):
+        mode = qdrant_mode()
+        self.exact_only = os.getenv("RAG_REQUIRE_PREPARED_INDEX") == "1"
+        self.on_server = mode == "server"
+        self.build = build if build is not None else not self.on_server and not self.exact_only
         self.embedding_fingerprint = fingerprint(configuration)
         self.collection_metadata = {"embedding_fingerprint": self.embedding_fingerprint,
                                     "embedding_configuration": configuration}
         self.dimensions = configuration["dimensions"]
         with startup_stage("qdrant_client"):
-            self.client = connect(qdrant_mode())
+            self.client = connect(mode)
         try:
             self._initialize(chunks, texts, embed, passages)
         except Exception:
@@ -162,15 +198,26 @@ class QdrantIndex:
             expected_keys[payload["chunk_id"]] = key
         with startup_stage("qdrant_collection_validation", existing=exists):
             present = self._validate_collection(expected_keys) if exists else set()
+        active = aliases(self.client).get(ACTIVE) if self.on_server else None
         if present == expected_keys.keys():
+            if self.on_server and not self.build and active != self.collection:
+                log.warning("Collection %s is complete but not marked as active. Run python -m App.prepare_index.",
+                            self.collection, extra={"event": "vector_index_not_active"})
             log.info("Reusing complete Qdrant collection %s (%d vector points)", self.collection, len(payloads),
                      extra={"event": "vector_index_reused", "collection_name": self.collection,
                             "embedding_fingerprint": self.embedding_fingerprint, "point_count": len(payloads)})
             return
-        if os.getenv("RAG_REQUIRE_PREPARED_INDEX") == "1":
-            raise RuntimeError(
-                f"Prepared Qdrant index is incomplete: {len(present)}/{len(expected_keys)} validated points. "
-                "Prepare the matching corpus index before starting the API."
+        changed = self._report_changes(active) if active else {}
+        if not self.build:
+            texts_by_id = {payload["chunk_id"]: text for payload, text in zip(payloads, texts, strict=True)}
+            if active and not self.exact_only and self._can_serve(active, changed, texts_by_id):
+                log.error("Serving from %s until python -m App.prepare_index has built %s", active, self.collection,
+                          extra={"event": "vector_index_outdated", "collection_name": active})
+                self.collection = active
+                return
+            raise IndexNotReady(
+                f"Prepared Qdrant index is incomplete: {len(present)}/{len(expected_keys)} validated points in "
+                f"{self.collection}. Run python -m App.prepare_index with this application version, then start the API."
             )
 
         pending = [(payload, text) for payload, text in zip(payloads, texts, strict=True)
@@ -198,6 +245,31 @@ class QdrantIndex:
                         "embedding_fingerprint": self.embedding_fingerprint, "point_count": len(payloads),
                         "uploaded_points": len(pending), "resumed_points": len(present),
                         "reused_vectors": reused, "encoded_vectors": len(missing)})
+
+    def _report_changes(self, active: str) -> dict[str, tuple]:
+        """Log how the configuration behind the active collection differs from the current one."""
+        metadata = with_retries(self.client.get_collection, active).config.metadata or {}
+        # Stored values went through JSON, which turns tuples into lists.
+        stored, current = (json.loads(json.dumps(settings)) for settings in (
+            metadata.get("embedding_configuration") or {}, self.collection_metadata["embedding_configuration"]))
+        changed = differences(stored, current)
+        details = "; ".join(f"{name}: stored {old!r}, current {new!r}" for name, (old, new) in changed.items())
+        log.log(logging.WARNING if self.build else logging.ERROR,
+                "The active index %s does not match this application version. %s", active,
+                f"Changed embedding settings: {details}" if changed else "The documents or their metadata have changed.",
+                extra={"event": "vector_index_mismatch", "collection_name": active, "changed_settings": sorted(changed)})
+        return changed
+
+    def _can_serve(self, active: str, changed: dict[str, tuple], texts_by_id: dict[str, str]) -> bool:
+        """Whether the vectors are still right: same model, same texts, and only the library versions differ."""
+        if any(not name.startswith("encoding.libraries.") for name in changed):
+            return False
+        config = with_retries(self.client.get_collection, active).config
+        stored = (config.metadata or {}).get("embedding_fingerprint")
+        if not stored or config.params.vectors != models.VectorParams(size=self.dimensions, distance=models.Distance.DOT):
+            return False
+        keys = {record.id: (record.payload or {}).get("embedding_key") for record in self._records(active, ["embedding_key"])}
+        return keys == {point_id: fingerprint([stored, text]) for point_id, text in texts_by_id.items()}
 
     def _check_point_ids(self) -> None:
         """Reject IDs that Qdrant refuses or rewrites before any text is encoded."""

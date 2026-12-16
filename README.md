@@ -40,15 +40,17 @@ The answer renderer supports `[S1]` source markers and full citations such as `[
 
    `LLM_MODEL`, `EMBED_MODEL`, and `RERANK_MODEL` are optional; the values above are the defaults. The reranker is a separate, sizeable model and is downloaded during the Docker build. You can choose a different OpenRouter model if it is available to your account.
 
-2. From the project root, build and start the application:
+2. From the project root, build the application, prepare the vector index and start:
 
    ```sh
-   docker compose --env-file App/.env up -d --build
+   docker compose --env-file App/.env build
+   docker compose --env-file App/.env run --rm api python -m App.prepare_index
+   docker compose --env-file App/.env up -d
    ```
 
-   The first build downloads Python dependencies and the embedding model. Startup loads the model and indexes the text documents in memory, so it may take a little time.
+   The first build downloads Python dependencies and the models. Preparing the first index encodes every document and can take about 20 minutes on a CPU. Later runs reuse it.
 
-3. Open `http://127.0.0.1:8002/` for the new frontend. The previous interface remains at `http://localhost:8000/`, with interactive API documentation at `http://localhost:8000/docs` and readiness at `http://localhost:8000/health`. Startup indexes the documents and can take several minutes; the frontend reports errors until the backend is ready.
+3. Open `http://127.0.0.1:8002/` for the new frontend. The previous interface remains at `http://localhost:8000/`, with interactive API documentation at `http://localhost:8000/docs` and readiness at `http://localhost:8000/health`. Startup loads the model and checks the index, which takes about 30 seconds; the frontend reports errors until the backend is ready.
 
 The frontend is based on `sonasejidli/azeri-policy-compass` (commit `434996da242a4be005797f4ba1b065195dc541a5`). The landing page links to the live workspace, a sample dashboard, and preview-only sign-in and sign-up forms; account creation and authentication are not connected. The workspace uses the real assistant and passage-preview endpoints; the original prototype's simulated analytics and evaluation pages are not exposed in the integrated interface. Rebuild the frontend after changing its code with `docker compose --env-file App/.env up -d --build frontend`.
 
@@ -178,7 +180,7 @@ See the [baseline reranking audit](evaluation/bge_reranking_audit.md) and [held-
 
 BM25 retains legal terms as surface tokens and adds distinct tokens for article and clause IDs, law numbers, amounts with currency, and percentages. Equivalent formats such as `5 000 manat` and `5000 AZN`, or `2,50 faiz` and `2.5%`, match the same value. Explicit article queries still use exact lookup.
 
-Docker Compose runs Qdrant with a persistent `qdrant-storage` volume. For a standalone API, set `QDRANT_URL` and optionally `QDRANT_API_KEY` to use a server, or set `QDRANT_PATH` for a persistent local index in a single process. Without either setting, startup fails with an error. In-memory Qdrant has to be chosen with `QDRANT_MODE=memory` and works only with `APP_ENV=development` or `APP_ENV=test` (the default is `production`). `QDRANT_MODE` can also be `server` or `local`. Startup checks the URL format and the API key, and stops if the server cannot be reached or rejects the key. The collection name uses `QDRANT_COLLECTION` as a prefix and changes with the corpus, metadata, or embedding model. Startup reuses complete collections and leaves earlier versions available. `QDRANT_TIMEOUT_SECONDS` (default 30) limits each indexing request. Indexing retries timeouts and temporary server errors; a search waits at most 5 seconds per attempt and retries once if the connection drops or the server is briefly unavailable.
+Docker Compose runs Qdrant with a persistent `qdrant-storage` volume. For a standalone API, set `QDRANT_URL` and optionally `QDRANT_API_KEY` to use a server, or set `QDRANT_PATH` for a persistent local index in a single process. Without either setting, startup fails with an error. In-memory Qdrant has to be chosen with `QDRANT_MODE=memory` and works only with `APP_ENV=development` or `APP_ENV=test` (the default is `production`). `QDRANT_MODE` can also be `server` or `local`. Startup checks the URL format and the API key, and stops if the server cannot be reached or rejects the key. The collection name uses `QDRANT_COLLECTION` as a prefix and changes with the corpus, metadata, or embedding model. `QDRANT_TIMEOUT_SECONDS` (default 30) limits each indexing request. Indexing retries timeouts and temporary server errors; a search waits at most 5 seconds per attempt and retries once if the connection drops or the server is briefly unavailable.
 
 The existing PDF and text ingestion pipeline still preserves pages and legal hierarchy. It prefers sentence boundaries within a passage and uses `INDEX_CHUNK_CHARS` (default `1200`) as its character budget. The lexical and semantic branches run through LangGraph, followed by fusion, reranking, and evidence selection. Generation consumes the selected passages separately.
 
@@ -188,7 +190,24 @@ Qdrant ranks a parent by its best matching child. Parent IDs remain valid and ea
 
 The collection metadata records a SHA-256 fingerprint of the embedding configuration and the configuration itself. It includes the resolved model and tokenizer revision, tokenizer configuration, dimension, pooling, prefixes, normalization, input limit, relevant library versions, and chunking policy. Vector reuse requires the same fingerprint and the exact passage input. Identical inputs are encoded once, even when several passages retain distinct citations. The collection is usable after the indexer validates its configuration, vector dimensions, point IDs, and point fingerprints. Interrupted uploads in the same configuration resume from validated points.
 
-The first startup with configuration fingerprints builds a new collection. Collections created by earlier code lack this provenance and are left intact while the corpus is re-encoded. A later configuration change also builds a separate collection, and the indexer leaves all previous collections available. Allow time for the first full reindex. For a deployment that must keep serving during the rebuild, validate the updated API against the shared Qdrant instance on a separate port before switching traffic.
+With a Qdrant server, the API never builds an index. `python -m App.prepare_index` builds a new collection next to the current one, validates it, and then switches the `{QDRANT_COLLECTION}_active` alias in one step. `{QDRANT_COLLECTION}_previous` points to the collection it replaced. The running API stays on its own collection throughout, so it keeps answering until you restart it on the new version. A restart takes about 30 seconds. Local and in-memory indexes are still built on first use.
+
+At startup the API compares the stored embedding settings (model, revision, vector size, library versions and so on) with its own:
+
+| Difference | What the API does |
+|---|---|
+| None | Uses the collection |
+| Only library versions | Logs an error that names them and keeps serving from the active collection |
+| Model, vector size, other embedding settings, or documents | Logs an error and does not start until `prepare_index` has run |
+
+`RAG_REQUIRE_PREPARED_INDEX=1` also refuses the second case.
+
+Old collections are never deleted automatically. List them, and delete those marked `old` once the new version works. The active and previous collections are always kept. Do not delete while an index is being built, because its collection is listed as `old` until it is complete.
+
+```sh
+docker compose --env-file App/.env run --rm api python -m App.prepare_index --cleanup
+docker compose --env-file App/.env run --rm api python -m App.prepare_index --cleanup --delete
+```
 
 Each payload includes the document and chunk IDs, filename and format, PDF page, section and article, original extracted text, and available chapter, clause, amendment-note IDs, and cross-references. Internal cross-references include the target chunk ID. PDF chunks stay on a single page while retaining legal hierarchy across page breaks. The preview opens the recorded page. Text files leave page numbers unset. When the parser cannot align a chunk to the extracted source text, the payload keeps the parsed text and records `original_text_verbatim: false`.
 
@@ -202,19 +221,34 @@ Generated answers must use valid supplied source markers and cite each factual s
 
 ## Documents and Configuration
 
-Place UTF-8 `.txt` or text-based `.pdf` documents in `data/index/`. The application builds an in-memory index on startup; no database or persistent version history is currently configured. PDF pages without extractable text are logged and skipped: run OCR externally before ingestion for scanned PDFs. Cleanup normalizes spaced Azerbaijani headings and joins wrapped lines; it does not run OCR or correct OCR recognition errors. Long passages preferentially split at sentence boundaries, with a word-boundary fallback for long sentences.
+Place UTF-8 `.txt` or text-based `.pdf` documents in `data/index/`. PDF pages without extractable text are logged and skipped: run OCR externally before ingestion for scanned PDFs. Cleanup normalizes spaced Azerbaijani headings and joins wrapped lines; it does not run OCR or correct OCR recognition errors. Long passages preferentially split at sentence boundaries, with a word-boundary fallback for long sentences.
 
 For legal texts, metadata and categories are inferred heuristically and may be missing or inaccurate. Cross-references link numbered provisions within the same document only, and unresolved targets have a null `target_chunk`. Editorial note definitions beginning with `[number]` are stored separately when present; references to missing notes remain as markers. The source document must actually contain the notes.
 
 Use `GET /documents` to list indexed documents, `GET /documents/{name}/versions` to list supplied snapshots, and `GET /documents/{name}/versions/{filename}` to view their chunks, references, and notes. `{name}` is the filename stem before an optional `@` (for example, `law.txt` and `law@2020-01-01.txt` belong to `law`). These endpoints show supplied files only; amendment notes do not reconstruct past legal text. Versions are indexed independently and may both appear in search results.
 
-Rebuild and recreate the container after adding or changing documents:
+After adding or changing documents, or updating the application, build the new version and its index while the old one keeps running, then switch:
 
 ```sh
-docker compose --env-file App/.env up -d --build
+docker compose --env-file App/.env build
+docker compose --env-file App/.env run --rm api python -m App.prepare_index
+docker compose --env-file App/.env up -d
 ```
 
-`EMBED_MODEL` selects the local multilingual sentence-transformer and `RERANK_MODEL` selects the local multilingual cross-encoder. For Hugging Face models, `EMBED_MODEL_REVISION` defaults to `main`. Startup resolves it to an immutable commit and loads both the model and tokenizer from that snapshot. Set it to a full commit hash in `App/.env` and rebuild to reproduce the same artifacts across image builds. Rebuild after changing either model so its weights are available in the offline runtime. The models are general-purpose multilingual models.
+`EMBED_MODEL` selects the local multilingual sentence-transformer and `RERANK_MODEL` selects the local multilingual cross-encoder. The Docker build pins both to a commit through `EMBED_MODEL_REVISION` and `RERANK_MODEL_REVISION`. When you choose another model, set its revision in `App/.env` as well, then rebuild so its weights are available in the offline runtime. The models are general-purpose multilingual models.
+
+### Updating dependencies
+
+`App/requirements.txt` lists the direct dependencies and `App/requirements.lock` pins every package by version and hash. Docker and CI install only from the lock, so a rebuild keeps the same embedding behavior and index. To update packages, change `requirements.txt` if needed and regenerate the lock:
+
+```sh
+cd App
+uv pip compile requirements.txt --upgrade --python-version 3.12 --python-platform x86_64-manylinux_2_28 --torch-backend cpu --generate-hashes --no-annotate --custom-compile-command "see README: Updating dependencies" -o requirements.lock
+```
+
+Use `--upgrade-package NAME` instead of `--upgrade` to change one package. A new version of torch, transformers, tokenizers or sentence-transformers needs a new index. Keep `qdrant-client` on the version of the Qdrant image in `docker-compose.yml` and `.github/workflows/regression.yml`.
+
+### Other settings
 
 To opt in to metadata-only Langfuse tracing, set `LANGFUSE_TRACING_ENABLED=true`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and optionally an HTTPS `LANGFUSE_BASE_URL` in `App/.env`. The exporter sends stage timings, scores, source IDs, and validation outcomes. It omits raw request and answer text. Configure project access and retention under the [observability deployment guidance](evaluation/platform_readiness.md#observability-and-privacy) before enabling export.
 
@@ -250,6 +284,8 @@ python -m unittest discover -s tests/infrastructure -t . -p "test_qdrant*.py"
 docker stop qdrant-test
 ```
 
+Tests that need the server carry the `@integration` marker from `tests/support.py`. Without `QDRANT_TEST_URL` they are skipped. CI sets `QDRANT_TEST_REQUIRED=1`, which turns a missing or unreachable server into a failure.
+
 ## Security and Privacy
 
 - Keep `App/.env` and API keys private. The repository's `.gitignore` excludes environment files, but ignored files already tracked by Git remain tracked; check before pushing.
@@ -264,7 +300,7 @@ docker stop qdrant-test
 App/
   main.py            ASGI entry point (uvicorn App.main:app)
   bootstrap.py       Composition root: builds every adapter and use case
-  prepare_index.py   Command that prepares a local vector index
+  prepare_index.py   Command that prepares the vector index and cleans up old ones
   domain/            Legal, language, query and answer rules (standard library only)
   application/       Use cases, services and the ports they depend on
   infrastructure/    Settings, model providers, retrieval, storage and telemetry

@@ -48,6 +48,9 @@ class FakeServer:
         self.client.retrieve.side_effect = lambda name, ids, **_: [
             self.collections[name]["points"][i] for i in ids if i in self.collections[name]["points"]]
         self.client.query_points.return_value = SimpleNamespace(points=[])
+        self.aliases = {}
+        self.client.get_aliases.side_effect = lambda: SimpleNamespace(
+            aliases=[SimpleNamespace(alias_name=name, collection_name=target) for name, target in self.aliases.items()])
 
     def create(self, name, vectors_config, metadata):
         self.collections[name] = {"points": {}, "info": SimpleNamespace(config=SimpleNamespace(
@@ -63,9 +66,9 @@ class AdapterCase(unittest.TestCase):
         self.enterContext(patch.multiple(qdrant_index, QDRANT_MODE="server", QDRANT_URL="http://qdrant:6333", QDRANT_PATH="",
                                          QDRANT_API_KEY="configured-key", QDRANT_COLLECTION="unit"))
 
-    def build(self, chunks, encoder=unit_vectors, configuration=TEST_CONFIGURATION, **kwargs):
+    def build(self, chunks, encoder=unit_vectors, configuration=TEST_CONFIGURATION, build=True, **kwargs):
         return qdrant_index.QdrantIndex(chunks, [chunk["text"] for chunk in chunks], encoder,
-                                        configuration=configuration, **kwargs)
+                                        configuration=configuration, build=build, **kwargs)
 
 
 class ConnectionTests(AdapterCase):
@@ -226,6 +229,75 @@ class IndexingTests(AdapterCase):
         self.client.create_collection.side_effect = status(400)
         with self.assertRaises(UnexpectedResponse):
             self.build(corpus(1))
+
+
+class PreparedIndexTests(AdapterCase):
+    """What the API does at startup when the index on the server is not the one it expects."""
+
+    configuration = {"model_repository": "model", "model_revision": "a", "dimensions": 2, "pooling": ("mean",),
+                     "encoding": {"libraries": {"torch": "1", "transformers": "5"}}}
+
+    def prepare(self, count=3):
+        index = self.build(corpus(count), configuration=self.configuration)
+        self.server.aliases["unit_active"] = index.collection
+        self.client.upsert.reset_mock()
+        self.client.create_collection.reset_mock()
+        return index
+
+    def start(self, count=3, **changes):
+        """Start as the API does: it may read the index but never encode or write."""
+        try:
+            return self.build(corpus(count), Mock(side_effect=AssertionError("encoded")),
+                              {**self.configuration, **changes}, build=None)
+        finally:
+            self.client.upsert.assert_not_called()
+            self.client.create_collection.assert_not_called()
+
+    def test_matching_index_is_used_quietly(self):
+        expected = self.prepare()
+        with self.assertNoLogs(qdrant_index.log, "WARNING"):
+            self.assertEqual(self.start().collection, expected.collection)
+
+    def test_first_start_without_an_index_says_what_to_run(self):
+        with self.assertRaisesRegex(qdrant_index.IndexNotReady, "0/3 validated points.*App.prepare_index"):
+            self.start()
+
+    def test_library_change_is_reported_and_the_old_index_keeps_serving(self):
+        active = self.prepare()
+        with self.assertLogs(qdrant_index.log, "ERROR") as logs:
+            index = self.start(encoding={"libraries": {"torch": "2", "transformers": "5"}})
+        self.assertEqual(index.collection, active.collection)
+        self.assertIn("encoding.libraries.torch: stored '1', current '2'", "".join(logs.output))
+        self.assertNotIn("transformers", "".join(logs.output))
+        index.search([1.0, 0.0], [0, 1, 2], 1)
+        self.assertEqual(self.client.query_points.call_args.args, (active.collection,))
+
+    def test_another_model_revision_or_size_is_refused(self):
+        self.prepare()
+        for changes, name in (({"model_revision": "b"}, "model_revision"), ({"dimensions": 3}, "dimensions"),
+                              ({"model_repository": "other"}, "model_repository")):
+            with (self.subTest(name=name), self.assertLogs(qdrant_index.log, "ERROR") as logs,
+                  self.assertRaises(qdrant_index.IndexNotReady)):
+                self.start(**changes)
+            self.assertIn(f"{name}: stored", "".join(logs.output))
+
+    def test_changed_documents_are_refused(self):
+        self.prepare()
+        with self.assertLogs(qdrant_index.log, "ERROR") as logs, self.assertRaises(qdrant_index.IndexNotReady):
+            self.start(count=4)
+        self.assertIn("documents or their metadata have changed", "".join(logs.output))
+
+    def test_incomplete_active_index_is_refused(self):
+        active = self.prepare()
+        self.server.collections[active.collection]["points"].popitem()
+        with self.assertLogs(qdrant_index.log, "ERROR"), self.assertRaises(qdrant_index.IndexNotReady):
+            self.start(encoding={"libraries": {"torch": "2", "transformers": "5"}})
+
+    def test_strict_mode_does_not_use_an_outdated_index(self):
+        self.prepare()
+        with (patch.dict("os.environ", {"RAG_REQUIRE_PREPARED_INDEX": "1"}), self.assertLogs(qdrant_index.log, "ERROR"),
+              self.assertRaises(qdrant_index.IndexNotReady)):
+            self.start(encoding={"libraries": {"torch": "2", "transformers": "5"}})
 
 
 class RetryTests(AdapterCase):

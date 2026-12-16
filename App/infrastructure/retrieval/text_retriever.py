@@ -25,7 +25,7 @@ class TextRetriever(HybridRetrieval):
     provision_retrieval = LEGAL_PROVISION_RETRIEVAL or LEGAL_MULTIPART_COVERAGE
     multipart_coverage = LEGAL_MULTIPART_COVERAGE
 
-    def __init__(self, settings: RetrievalSettings | None = None):
+    def __init__(self, settings: RetrievalSettings | None = None, *, build_index: bool | None = None):
         with startup_stage("retrieval_configuration"):
             self.settings = settings if settings is not None else retrieval_settings()
             qdrant_mode()  # reject wrong settings before the slow model load
@@ -38,7 +38,8 @@ class TextRetriever(HybridRetrieval):
             texts = [embedding_passage_text(chunk, contextual=CONTEXTUAL_HEADERS) for chunk in self.chunks]
             passages = (plan_passages(self.chunks, texts, contextual=True) if CONTEXTUAL_HEADERS
                         else plan_passages(self.chunks, texts))
-        self.vector_index = QdrantIndex(self.chunks, texts, embed, configuration=configuration, passages=passages)
+        self.vector_index = QdrantIndex(self.chunks, texts, embed, configuration=configuration, passages=passages,
+                                        build=build_index)
         with startup_stage("bm25_and_graph"):
             self.bm25 = RetrievalBM25.from_chunks(self.chunks)
             self.graph = self._build_graph()
