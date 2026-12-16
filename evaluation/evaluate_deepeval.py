@@ -21,6 +21,8 @@ os.environ.setdefault("DEEPEVAL_TELEMETRY_OPT_OUT", "1")
 os.environ.setdefault("DEEPEVAL_DISABLE_DOTENV", "1")
 
 from deepeval.metrics import AnswerRelevancyMetric, FaithfulnessMetric, GEval
+from deepeval.metrics.g_eval import Rubric
+from deepeval.metrics.utils import trimAndLoadJson
 from deepeval.models import DeepEvalBaseLLM
 from deepeval.test_case import LLMTestCase, SingleTurnParams
 from dotenv import dotenv_values
@@ -28,13 +30,28 @@ from openai import APIConnectionError, APIStatusError, OpenAI
 
 HERE = Path(__file__).resolve().parent
 CORRECTNESS_STEPS = [
-    "The expected output lists the legal facts a correct answer needs and the points the sources leave unresolved. "
-    "It may be in English while the actual output is in Azerbaijani. Compare meaning, not language or wording.",
-    "Heavily penalize any legal statement in the actual output that contradicts the expected output.",
-    "Penalize missing key facts from the expected output.",
-    "Penalize certainty about points that the expected output marks as unresolved.",
-    "An answer that gives no substantive information scores 0 when the expected output contains facts.",
+    "The expected output lists each question with the legal facts a correct answer needs and the points the sources "
+    "leave unresolved. It may be in English while the actual output is in Azerbaijani. Compare meaning, not language "
+    "or wording.",
+    "Check whether any statement in the actual output contradicts a fact in the expected output.",
+    "Check which facts from the expected output, including their conditions and limits, the actual output leaves out.",
+    "Check whether the actual output states as certain something that the expected output marks as unresolved. Leaving "
+    "an unresolved point out is not an error.",
+    "Do not lower the score for additional statements that contradict nothing in the expected output. Support by the "
+    "sources and relevance to the question are scored by other metrics.",
 ]
+CORRECTNESS_RUBRIC = [
+    Rubric(score_range=(0, 0), expected_outcome="Gives none of the expected facts, or contradicts all of them."),
+    Rubric(score_range=(1, 3), expected_outcome="Contradicts an expected fact, or leaves out most of the expected facts."),
+    Rubric(score_range=(4, 6), expected_outcome="Contradicts nothing, but leaves out an important fact, condition or limit, "
+                                                "or states an unresolved point as certain."),
+    Rubric(score_range=(7, 8), expected_outcome="Gives every important fact, contradicts nothing and claims no false "
+                                                "certainty. Only minor details are missing."),
+    Rubric(score_range=(9, 10), expected_outcome="Gives every expected fact with its conditions, contradicts nothing and "
+                                                 "claims no false certainty."),
+]
+# The lowest rubric score without an important gap or error. It must match the rubric bands above.
+CORRECTNESS_THRESHOLD = 0.7
 
 
 class Judge(DeepEvalBaseLLM):
@@ -62,10 +79,11 @@ class Judge(DeepEvalBaseLLM):
                 reply = self.client.chat.completions.create(
                     model=self.name, temperature=0, messages=[{"role": "user", "content": prompt}])
                 text = reply.choices[0].message.content if reply.choices else None
-                if text and "{" in text:
-                    path.write_text(text, encoding="utf-8")
-                    return text
-                error = RuntimeError("The judge returned no JSON")
+                trimAndLoadJson(text)  # an unreadable reply must not be cached
+                path.write_text(text, encoding="utf-8")
+                return text
+            except ValueError as exc:
+                error = exc
             except (APIConnectionError, APIStatusError) as exc:
                 status = getattr(exc, "status_code", None)
                 if (status is not None and status != 429 and status < 500) or "per-day" in str(exc):
@@ -116,13 +134,15 @@ def metrics_for(result, judge, threshold):
     if result != "answered":
         # Without claims DeepEval scores faithfulness as 1, so replies that are not answers are left out.
         return {}
-    options = {"model": judge, "threshold": threshold, "async_mode": False}
+    options = {"model": judge, "async_mode": False}
     return {
-        "faithfulness": FaithfulnessMetric(**options, include_reason=False, penalize_ambiguous_claims=True),
-        "answer_relevancy": AnswerRelevancyMetric(**options, include_reason=False),
+        "faithfulness": FaithfulnessMetric(**options, threshold=threshold, include_reason=False, penalize_ambiguous_claims=True),
+        "answer_relevancy": AnswerRelevancyMetric(**options, threshold=threshold, include_reason=False),
         "correctness": GEval(
-            name="Correctness", evaluation_steps=CORRECTNESS_STEPS, **options,
-            evaluation_params=[SingleTurnParams.INPUT, SingleTurnParams.ACTUAL_OUTPUT, SingleTurnParams.EXPECTED_OUTPUT]),
+            name="Correctness", evaluation_steps=CORRECTNESS_STEPS, rubric=CORRECTNESS_RUBRIC, **options,
+            threshold=CORRECTNESS_THRESHOLD,
+            # The expected output already repeats each question, so the steps do not need the input.
+            evaluation_params=[SingleTurnParams.ACTUAL_OUTPUT, SingleTurnParams.EXPECTED_OUTPUT]),
     }
 
 
@@ -137,7 +157,8 @@ def main():
     parser.add_argument("run", type=Path)
     parser.add_argument("--judge", required=True, help="OpenRouter model ID. Use a different model from the generator.")
     parser.add_argument("--dataset", type=Path, default=HERE / "latest_seven_dataset.json")
-    parser.add_argument("--threshold", type=float, default=0.7)
+    parser.add_argument("--threshold", type=float, default=0.7,
+                        help="Pass mark for faithfulness and answer relevancy. The correctness rubric sets its own.")
     parser.add_argument("--cache", type=Path, default=Path(".venv/deepeval-cache"))
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
@@ -171,7 +192,7 @@ def main():
         summary[name] = {"scored": len(scored), "errors": len(values) - len(scored),
                          "passed": sum(value["passed"] for value in scored),
                          "mean": mean(value["score"] for value in scored) if scored else None}
-    report = {"draft_only": True, "judge": args.judge, "threshold": args.threshold,
+    report = {"draft_only": True, "judge": args.judge, "threshold": args.threshold, "correctness_threshold": CORRECTNESS_THRESHOLD,
               "generator": read(args.run / "manifest.json")["payload"]["configuration"]["settings"]["LLM_MODEL"],
               "cases": len(rows), "answered": sum(row["outcome"] == "answered" for row in rows),
               "judge_calls": judge.calls, "summary": summary, "rows": rows}
