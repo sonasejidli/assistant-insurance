@@ -372,3 +372,55 @@ presentation/        FastAPI routes and request schemas
 Dependencies point inward: presentation and infrastructure use application and domain, application uses domain, and domain uses neither. Modules never import each other. `bootstrap.py` passes a module what it needs from another one, such as the disclaimer text that the calculator gets from `rag`. `rag/prepare_index.py` is the second public file of `rag`.
 
 To add a module, create its folder, add it to `bootstrap.py` and register it in `PUBLIC` in `tests/test_architecture.py`. That test fails when an import crosses a module or layer boundary.
+
+### How the modular monolith was built
+
+The backend began as one folder of Python files in which routes, business rules, storage and model calls were mixed. It was rebuilt in small steps, each in its own commit, without changing the API.
+
+**1. Separate the layers** (`2a6d502`). Every file went into `domain`, `application`, `infrastructure` or `presentation`. Business rules moved out of the routes, the model client and the retriever.
+
+**2. Enforce the layers with a test** (`436994e`). `tests/test_architecture.py` reads the imports of every file and fails when one points outward.
+
+**3. Split the layers into modules** (`ba60ec9`). The code was divided by business capability: `users`, `premiums` and `rag`. Each module got its own layers. Only code that every module needs went to `shared`.
+
+**4. Give each module one entrance** (`ba60ec9`). `module.py` builds the module and hides everything behind it. This is the one in `users`:
+
+```python
+def create_router() -> APIRouter:
+    return AccountRoutes(Accounts(PostgresAccounts(database_url)), always_secure=secure_cookie).router()
+```
+
+**5. Connect the modules in one place** (`ba60ec9`). The calculator shows a legal notice that belongs to `rag`. Instead of importing `rag`, it receives the function from `App/bootstrap.py`:
+
+```python
+app.include_router(users.create_router())
+app.include_router(rag.create_router())
+app.include_router(premiums.create_router(rag.disclaimer))
+```
+
+The architecture test now checks module boundaries as well as layers.
+
+**6. Move the remaining rules inward** (`56be339`). The email rule, the minimum password length and the session age moved to `users/domain`, so the routes, schemas and use cases share one definition.
+
+**7. Put storage behind a port** (`29bd7f5`). The use cases depend on an interface in `users/application/ports.py`:
+
+```python
+class AccountRepository(Protocol):
+    """Opens transactions. Leaving the block commits, and an exception rolls everything back."""
+
+    def open(self) -> AbstractContextManager[AccountStore]: ...
+```
+
+`PostgresAccounts` in `users/infrastructure` implements it. PostgreSQL replaced SQLite there, and the tests use storage in memory.
+
+**8. Add the cache as an adapter** (`f8e1d69`). Redis keeps reranker scores. Only `rag/infrastructure/cache` uses the Redis client, and searches work without it.
+
+**9. Pass in what was still fetched** (`32ba8d5`, `2e1cdb1`). Adapters take their configuration from the settings files instead of the environment. Use cases receive the retriever instead of getting it from a route.
+
+To confirm that behavior stayed the same, 1,570 recorded requests were replayed after the module split and again after the last step. Both runs matched the original responses.
+
+Run the boundary check with:
+
+```bash
+python -m unittest tests.test_architecture
+```
