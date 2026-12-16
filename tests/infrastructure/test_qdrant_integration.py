@@ -42,11 +42,11 @@ def chunks(texts=tuple(VECTORS)):
 class QdrantBehaviour:
     """Runs unchanged against each kind of Qdrant."""
 
-    url = ""
+    mode, url = "memory", ""
 
     def setUp(self):
         self.prefix = f"test_{uuid4().hex[:12]}"
-        self.enterContext(patch.multiple(qdrant_index, QDRANT_URL=self.url, QDRANT_PATH="", QDRANT_API_KEY=API_KEY,
+        self.enterContext(patch.multiple(qdrant_index, QDRANT_MODE=self.mode, QDRANT_URL=self.url, QDRANT_PATH="", QDRANT_API_KEY=API_KEY,
                                          QDRANT_COLLECTION=self.prefix))
 
     def build(self, items=None, encoder=encode, configuration=TEST_CONFIGURATION, **kwargs):
@@ -182,6 +182,8 @@ class InMemoryQdrantTests(QdrantBehaviour, unittest.TestCase):
 
 
 class LocalPathQdrantTests(PersistentBehaviour, unittest.TestCase):
+    mode = "local"
+
     def setUp(self):
         super().setUp()
         folder = self.enterContext(TemporaryDirectory(ignore_cleanup_errors=True))
@@ -190,7 +192,7 @@ class LocalPathQdrantTests(PersistentBehaviour, unittest.TestCase):
 
 @unittest.skipUnless(SERVER, "Set QDRANT_TEST_URL to run against a Qdrant server")
 class ServerQdrantTests(PersistentBehaviour, unittest.TestCase):
-    url = SERVER
+    mode, url = "server", SERVER
 
     def setUp(self):
         super().setUp()

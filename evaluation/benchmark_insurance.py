@@ -101,7 +101,7 @@ def run(chunks, cases, args):
     settings = RetrievalSettings(bm25_top_k=args.depth, vector_top_k=args.depth)
     # Always isolate benchmark vectors from application collections and credentials.
     with patch.object(text_retriever, "load_chunks", return_value=chunks), patch.multiple(
-        qdrant_index, QDRANT_PATH="", QDRANT_URL=""
+        qdrant_index, APP_ENV="development", QDRANT_MODE="memory", QDRANT_PATH="", QDRANT_URL=""
     ):
         retriever = text_retriever.TextRetriever(settings)
     try:

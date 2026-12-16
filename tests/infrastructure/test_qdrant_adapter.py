@@ -2,7 +2,7 @@
 
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from uuid import NAMESPACE_URL, uuid5
 
 import httpx
@@ -11,7 +11,7 @@ from qdrant_client import QdrantClient, models
 from qdrant_client.common.client_exceptions import ResourceExhaustedResponse
 from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedResponse
 
-from App.infrastructure.retrieval import qdrant_index
+from App.infrastructure.retrieval import qdrant_index, text_retriever
 from App.infrastructure.retrieval.embeddings import PassageInput
 from tests.support import TEST_CONFIGURATION
 
@@ -60,7 +60,7 @@ class AdapterCase(unittest.TestCase):
         self.client = self.server.client
         self.constructor = self.enterContext(patch.object(qdrant_index, "QdrantClient", return_value=self.client))
         self.sleep = self.enterContext(patch.object(qdrant_index, "sleep"))
-        self.enterContext(patch.multiple(qdrant_index, QDRANT_URL="http://qdrant.test:6333", QDRANT_PATH="",
+        self.enterContext(patch.multiple(qdrant_index, QDRANT_MODE="server", QDRANT_URL="http://qdrant:6333", QDRANT_PATH="",
                                          QDRANT_API_KEY="configured-key", QDRANT_COLLECTION="unit"))
 
     def build(self, chunks, encoder=unit_vectors, configuration=TEST_CONFIGURATION, **kwargs):
@@ -72,22 +72,37 @@ class ConnectionTests(AdapterCase):
     def test_server_connection_uses_configured_url_key_and_timeout(self):
         with patch.object(qdrant_index, "QDRANT_TIMEOUT_SECONDS", 17):
             self.build(corpus(1))
-        self.constructor.assert_called_once_with(url="http://qdrant.test:6333", api_key="configured-key", timeout=17)
+        self.constructor.assert_called_once_with(url="http://qdrant:6333", api_key="configured-key", timeout=17)
 
     def test_an_empty_key_is_not_sent(self):
         with patch.object(qdrant_index, "QDRANT_API_KEY", ""):
             self.build(corpus(1))
         self.assertIsNone(self.constructor.call_args.kwargs["api_key"])
 
-    def test_local_path_and_memory_are_used_without_a_url(self):
-        for path, expected in (("/tmp/index", {"path": "/tmp/index"}), ("", None)):
-            with self.subTest(path=path), patch.multiple(qdrant_index, QDRANT_URL="", QDRANT_PATH=path):
+    def test_local_path_and_memory_are_used_only_when_chosen(self):
+        for mode, path, expected in (("", "/tmp/index", call(path="/tmp/index")), ("memory", "", call(":memory:"))):
+            with self.subTest(mode=mode), patch.multiple(qdrant_index, QDRANT_MODE=mode, QDRANT_URL="", QDRANT_PATH=path):
                 self.constructor.reset_mock()
                 self.build(corpus(1))
-                if expected:
-                    self.constructor.assert_called_once_with(**expected)
-                else:
-                    self.constructor.assert_called_once_with(":memory:")
+                self.assertEqual(self.constructor.call_args_list, [expected])
+
+    def test_missing_url_stops_the_start_before_the_model_is_loaded(self):
+        with (patch.multiple(qdrant_index, QDRANT_MODE="", QDRANT_URL=""),
+              patch.object(text_retriever, "load_chunks") as load, self.assertRaisesRegex(ValueError, "QDRANT_URL is not set")):
+            text_retriever.TextRetriever()
+        load.assert_not_called()
+        self.constructor.assert_not_called()
+
+    def test_unreachable_server_and_rejected_key_have_clear_errors(self):
+        for error, message in ((transport(httpx.ConnectError("refused")), "Cannot use the Qdrant server.*ConnectError"),
+                               (status(401), "rejected QDRANT_API_KEY"), (status(403), "rejected QDRANT_API_KEY")):
+            with self.subTest(message=message):
+                self.client.close.reset_mock()
+                self.client.get_collections.side_effect = error
+                with self.assertRaisesRegex(RuntimeError, message) as caught:
+                    self.build(corpus(1))
+                self.assertNotIn("configured-key", str(caught.exception))
+                self.client.close.assert_called_once_with()
 
     def test_client_is_closed_when_indexing_fails(self):
         with self.assertRaises(ValueError):

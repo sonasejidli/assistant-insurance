@@ -47,7 +47,7 @@ class QdrantIndexTests(unittest.TestCase):
         chunks = [{"doc": "law.txt", "text": "Qanun"}]
         encoder = Mock(return_value=np.array([[1.0, 0.0]], dtype="float32"))
         with tempfile.TemporaryDirectory() as directory, patch.multiple(
-            qdrant_index, QDRANT_PATH=directory, QDRANT_URL=""
+            qdrant_index, QDRANT_MODE="local", QDRANT_PATH=directory, QDRANT_URL=""
         ):
             first = qdrant_index.QdrantIndex(chunks, ["Qanun"], encoder, configuration=TEST_CONFIGURATION)
             first.close()
@@ -65,7 +65,7 @@ class QdrantIndexTests(unittest.TestCase):
                    {"doc": "copied.txt", "text": "C"}]
         encoder = Mock(side_effect=lambda texts, kind: np.tile([[1.0, 0.0]], (len(texts), 1)).astype("float32"))
         with tempfile.TemporaryDirectory() as directory, patch.multiple(
-            qdrant_index, QDRANT_PATH=directory, QDRANT_URL=""
+            qdrant_index, QDRANT_MODE="local", QDRANT_PATH=directory, QDRANT_URL=""
         ):
             original = qdrant_index.QdrantIndex(first, ["A", "B"], encoder, configuration=TEST_CONFIGURATION)
             original.close()
@@ -94,7 +94,7 @@ class QdrantIndexTests(unittest.TestCase):
             return original_upsert(client, collection, points, **kwargs)
 
         with tempfile.TemporaryDirectory() as directory, patch.multiple(
-            qdrant_index, QDRANT_PATH=directory, QDRANT_URL="", BATCH_SIZE=1
+            qdrant_index, QDRANT_MODE="local", QDRANT_PATH=directory, QDRANT_URL="", BATCH_SIZE=1
         ):
             with patch.object(qdrant_index.QdrantClient, "upsert", interrupt_second_upload):
                 with self.assertRaisesRegex(RuntimeError, "interrupted upload"):
@@ -121,7 +121,7 @@ class QdrantIndexTests(unittest.TestCase):
         )
         encoder = Mock(return_value=np.array([[1.0, 0.0]], dtype="float32"))
         with tempfile.TemporaryDirectory() as directory, patch.multiple(
-            qdrant_index, QDRANT_PATH=directory, QDRANT_URL=""
+            qdrant_index, QDRANT_MODE="local", QDRANT_PATH=directory, QDRANT_URL=""
         ):
             initial = qdrant_index.QdrantIndex(chunks, ["A"], encoder, configuration=config)
             initial.close()
@@ -173,7 +173,7 @@ class QdrantIndexTests(unittest.TestCase):
         chunks = [{"doc": "public.txt", "text": "Text"}]
         configuration = {"dimensions": 2, "model_repository": "synthetic"}
         with TemporaryDirectory() as temp, patch.multiple(
-            qdrant_index, QDRANT_URL="", QDRANT_PATH=str(Path(temp) / "qdrant")
+            qdrant_index, QDRANT_MODE="local", QDRANT_URL="", QDRANT_PATH=str(Path(temp) / "qdrant")
         ):
             with patch.dict("os.environ", {"RAG_REQUIRE_PREPARED_INDEX": "0"}):
                 index = qdrant_index.QdrantIndex(chunks, ["Text"], lambda *_a, **_k: [[1, 0]],
@@ -191,7 +191,7 @@ class QdrantIndexTests(unittest.TestCase):
         chunks = [{"doc": "public.txt", "text": "Text"}]
         settings = {"dimensions": 2, "model_repository": "synthetic"}
         with TemporaryDirectory() as temp, patch.multiple(
-            qdrant_index, QDRANT_URL="", QDRANT_PATH=str(Path(temp) / "qdrant")
+            qdrant_index, QDRANT_MODE="local", QDRANT_URL="", QDRANT_PATH=str(Path(temp) / "qdrant")
         ):
             with patch.dict("os.environ", {"RAG_REQUIRE_PREPARED_INDEX": "1"}):
                 with self.assertRaisesRegex(RuntimeError, "0/1 validated points"):

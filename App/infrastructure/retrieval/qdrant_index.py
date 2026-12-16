@@ -17,8 +17,9 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 
 from App.domain.fingerprint import fingerprint
 from App.domain.legal.documents import APP_METADATA
+from App.infrastructure.config.qdrant import resolve_mode
 from App.infrastructure.config.settings import (
-    QDRANT_API_KEY, QDRANT_COLLECTION, QDRANT_PATH, QDRANT_TIMEOUT_SECONDS, QDRANT_URL,
+    APP_ENV, QDRANT_API_KEY, QDRANT_COLLECTION, QDRANT_MODE, QDRANT_PATH, QDRANT_TIMEOUT_SECONDS, QDRANT_URL,
 )
 from App.infrastructure.telemetry.startup import startup_stage
 
@@ -56,6 +57,26 @@ def with_retries(operation, *args, delays=INDEX_RETRY_DELAYS, retry_timeouts=Tru
     return operation(*args, **kwargs)
 
 
+def qdrant_mode() -> str:
+    return resolve_mode(QDRANT_MODE, url=QDRANT_URL, path=QDRANT_PATH, api_key=QDRANT_API_KEY, app_env=APP_ENV)
+
+
+def connect(mode: str) -> QdrantClient:
+    if mode == "memory":
+        return QdrantClient(":memory:")
+    if mode == "local":
+        return QdrantClient(path=QDRANT_PATH)
+    client = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY or None, timeout=QDRANT_TIMEOUT_SECONDS)
+    try:
+        with_retries(client.get_collections)
+    except Exception as exc:
+        client.close()
+        if isinstance(exc, UnexpectedResponse) and exc.status_code in {401, 403}:
+            raise RuntimeError("Qdrant rejected QDRANT_API_KEY") from exc
+        raise RuntimeError(f"Cannot use the Qdrant server at QDRANT_URL ({type(getattr(exc, 'source', exc)).__name__})") from exc
+    return client
+
+
 class QdrantIndex:
     def __init__(self, chunks, texts, embed, *, configuration, passages=None):
         self.embedding_fingerprint = fingerprint(configuration)
@@ -63,13 +84,7 @@ class QdrantIndex:
                                     "embedding_configuration": configuration}
         self.dimensions = configuration["dimensions"]
         with startup_stage("qdrant_client"):
-            if QDRANT_URL:
-                self.client = QdrantClient(url=QDRANT_URL, api_key=QDRANT_API_KEY or None,
-                                           timeout=QDRANT_TIMEOUT_SECONDS)
-            elif QDRANT_PATH:
-                self.client = QdrantClient(path=QDRANT_PATH)
-            else:
-                self.client = QdrantClient(":memory:")
+            self.client = connect(qdrant_mode())
         try:
             self._initialize(chunks, texts, embed, passages)
         except Exception:

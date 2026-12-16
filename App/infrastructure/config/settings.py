@@ -29,6 +29,8 @@ if EMBED_TARGET_TOKENS and EMBED_TARGET_TOKENS < 32:
     raise ValueError("EMBED_TARGET_TOKENS must be zero or at least 32")
 if EMBED_OVERLAP_TOKENS < 0:
     raise ValueError("EMBED_OVERLAP_TOKENS must be nonnegative")
+APP_ENV = os.getenv("APP_ENV", "production").strip().lower()
+QDRANT_MODE = os.getenv("QDRANT_MODE", "").strip().lower()
 QDRANT_URL = os.getenv("QDRANT_URL", "")
 QDRANT_PATH = os.getenv("QDRANT_PATH", "")
 QDRANT_API_KEY = os.getenv("QDRANT_API_KEY", "")

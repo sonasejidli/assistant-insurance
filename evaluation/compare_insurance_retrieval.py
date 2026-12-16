@@ -92,7 +92,8 @@ def compare(chunks, cases, label):
     settings = RetrievalSettings(bm25_top_k=20, vector_top_k=20, rerank_top_k=12)
     with patch.multiple(
         text_retriever, load_chunks=lambda: chunks, rerank_documents=reranker.rank_with_cross_encoder,
-    ), patch.multiple(qdrant_index, QDRANT_PATH="", QDRANT_URL="", QDRANT_API_KEY=""):
+    ), patch.multiple(qdrant_index, APP_ENV="development", QDRANT_MODE="memory", QDRANT_PATH="",
+                         QDRANT_URL="", QDRANT_API_KEY=""):
         with patch.multiple(text_retriever, plan_passages=lambda chunks, texts: None, embed=legacy_embed):
             before = text_retriever.TextRetriever(settings)
         try:

@@ -12,7 +12,7 @@ from App.infrastructure.config.settings import (
 from App.infrastructure.persistence.corpus import load_chunks
 from App.infrastructure.retrieval.bm25 import RetrievalBM25
 from App.infrastructure.retrieval.embeddings import embed, embedding_configuration, plan_passages
-from App.infrastructure.retrieval.qdrant_index import QdrantIndex
+from App.infrastructure.retrieval.qdrant_index import QdrantIndex, qdrant_mode
 from App.infrastructure.retrieval.reranker import rerank_documents
 from App.infrastructure.telemetry.langchain import tracing_config
 from App.infrastructure.telemetry.startup import startup_stage
@@ -28,6 +28,7 @@ class TextRetriever(HybridRetrieval):
     def __init__(self, settings: RetrievalSettings | None = None):
         with startup_stage("retrieval_configuration"):
             self.settings = settings if settings is not None else retrieval_settings()
+            qdrant_mode()  # reject wrong settings before the slow model load
         with startup_stage("corpus_discovery_parsing_and_chunking"):
             self.chunks = load_chunks()
         self.documents = getattr(self.chunks, "documents", [])

@@ -8,9 +8,11 @@ import numpy as np
 
 from App.domain.legal import document_parser
 from App.infrastructure.config import catalogs  # noqa: F401  (installs the terminology and templates)
-from App.infrastructure.retrieval import text_retriever
+from App.infrastructure.retrieval import qdrant_index, text_retriever
 
 
+# Tests build small indexes in memory unless they choose another kind of Qdrant.
+qdrant_index.APP_ENV, qdrant_index.QDRANT_MODE, qdrant_index.QDRANT_URL, qdrant_index.QDRANT_PATH = "test", "memory", "", ""
 UNINDEXED_REQUEST = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
 TEST_CONFIGURATION = {"model_repository": "test-model", "dimensions": 2}
 SOURCE = """Sığorta haqqında
