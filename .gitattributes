@@ -1,0 +1,4 @@
+# These files are identified by their hash. Changed line endings would alter the corpus and force a new index.
+data/** -text
+evaluation/**/*.json -text
+App/config/*.json -text
