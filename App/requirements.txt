@@ -9,6 +9,6 @@ langfuse>=3,<4
 numpy
 sentence-transformers
 rank_bm25
-qdrant-client>=1.18,<2
+qdrant-client==1.18.0
 python-dotenv
 pymupdf
