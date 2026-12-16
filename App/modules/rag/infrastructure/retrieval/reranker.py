@@ -1,15 +1,20 @@
 """Cross-encoder reranking of retrieval candidates."""
 
 from functools import lru_cache
+from importlib.metadata import version
+import json
 import logging
+import re
 
 import numpy as np
 from sentence_transformers import CrossEncoder
 
+from App.modules.rag.application.ports import Cache
 from App.modules.rag.application.services.retrieval import Candidate
 from App.modules.rag.application.tracing import event
+from App.modules.rag.domain.fingerprint import fingerprint
 from App.modules.rag.infrastructure.config.settings import (
-    RERANK_BATCH_SIZE, RERANK_DEVICE, RERANK_MAX_TOKENS, RERANK_MODE, RERANK_MODEL,
+    RERANK_BATCH_SIZE, RERANK_CACHE_TTL_SECONDS, RERANK_DEVICE, RERANK_MAX_TOKENS, RERANK_MODE, RERANK_MODEL,
     RERANK_MODEL_REVISION,
 )
 from App.modules.rag.infrastructure.retrieval.bge_windows import bge_scores
@@ -54,20 +59,43 @@ def cross_encoder_scores(question: str, documents: list[Candidate], *, mode: str
     return np.asarray(get_reranker().predict([(question, reranker_passage(doc)) for doc in documents]))
 
 
-def rank_with_cross_encoder(question: str, documents: list[Candidate]) -> list[Candidate]:
+def score_key(question: str, documents: list[Candidate]) -> str | None:
+    """Hash everything the scores depend on, so any change leads to a new key. Batching makes the order matter too."""
+    if not re.fullmatch(r"[0-9a-f]{40}", RERANK_MODEL_REVISION):
+        return None  # a branch name such as "main" can point to another model tomorrow
+    configuration = [RERANK_MODEL, RERANK_MODEL_REVISION, RERANK_MODE, RERANK_DEVICE, RERANK_BATCH_SIZE, RERANK_MAX_TOKENS,
+                     *(version(name) for name in ("sentence-transformers", "transformers", "tokenizers", "torch"))]
+    passages = [[document.page_content, reranker_passage(document)] for document in documents]
+    return "rag:rerank-scores:1:" + fingerprint([configuration, question, passages])
+
+
+def stored_scores(value: bytes | None, count: int) -> np.ndarray | None:
+    try:
+        scores = np.asarray(json.loads(value), dtype=float) if value else None
+    except (TypeError, ValueError):
+        return None
+    return scores if scores is not None and scores.shape == (count,) and np.isfinite(scores).all() else None
+
+
+def rank_with_cross_encoder(question: str, documents: list[Candidate], *, cache: Cache | None = None) -> list[Candidate]:
     if len(documents) < 2:
         return documents
-    scores = cross_encoder_scores(question, documents)
-    if scores.shape != (len(documents),) or not np.isfinite(scores).all():
-        raise ValueError("Invalid reranker scores")
+    key = score_key(question, documents) if cache else None
+    scores = stored_scores(cache.get(key), len(documents)) if key else None
+    if scores is None:
+        scores = cross_encoder_scores(question, documents)
+        if scores.shape != (len(documents),) or not np.isfinite(scores).all():
+            raise ValueError("Invalid reranker scores")
+        if key:
+            cache.set(key, json.dumps([float(score) for score in scores]).encode(), ttl_seconds=RERANK_CACHE_TTL_SECONDS)
     for score, document in zip(scores, documents, strict=True):
         document.metadata["reranker_score"] = float(score)
     return [document for _, document in sorted(zip(scores, documents), key=lambda item: float(item[0]), reverse=True)]
 
 
-def rerank_documents(question: str, documents: list[Candidate]) -> list[Candidate]:
+def rerank_documents(question: str, documents: list[Candidate], *, cache: Cache | None = None) -> list[Candidate]:
     try:
-        return rank_with_cross_encoder(question, documents)
+        return rank_with_cross_encoder(question, documents, cache=cache)
     except Exception as exc:
         event("reranker_error", error_type=type(exc).__name__)
         log.warning("Reranker unavailable; using hybrid ranking (%s)", type(exc).__name__)

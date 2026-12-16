@@ -4,6 +4,7 @@ from langchain_core.runnables import RunnableLambda
 from langgraph.graph import END, START, StateGraph
 
 from App.modules.rag.application.options import RetrievalSettings
+from App.modules.rag.application.ports import Cache
 from App.modules.rag.application.services.retrieval import Candidate, HybridRetrieval, SearchState
 from App.modules.rag.domain.legal.documents import embedding_passage_text
 from App.modules.rag.infrastructure.config.settings import (
@@ -25,7 +26,11 @@ class TextRetriever(HybridRetrieval):
     provision_retrieval = LEGAL_PROVISION_RETRIEVAL or LEGAL_MULTIPART_COVERAGE
     multipart_coverage = LEGAL_MULTIPART_COVERAGE
 
-    def __init__(self, settings: RetrievalSettings | None = None, *, build_index: bool | None = None):
+    score_cache: Cache | None = None
+
+    def __init__(self, settings: RetrievalSettings | None = None, *, build_index: bool | None = None,
+                 score_cache: Cache | None = None):
+        self.score_cache = score_cache
         with startup_stage("retrieval_configuration"):
             self.settings = settings if settings is not None else retrieval_settings()
             qdrant_mode()  # reject wrong settings before the slow model load
@@ -74,7 +79,7 @@ class TextRetriever(HybridRetrieval):
         return embed(texts, kind=kind)
 
     def rerank(self, question: str, documents: list[Candidate]) -> list[Candidate]:
-        return rerank_documents(question, documents)
+        return rerank_documents(question, documents, **({"cache": self.score_cache} if self.score_cache else {}))
 
     def run_config(self) -> dict:
         return tracing_config()

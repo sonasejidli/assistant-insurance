@@ -79,6 +79,16 @@ class LexicalIndex(Protocol):
     def get_scores(self, query: list[str]) -> Sequence[float]: ...
 
 
+class Cache(Protocol):
+    """Keeps values for a limited time. A value may be missing at any moment, and failures never reach the caller."""
+
+    def get(self, key: str) -> bytes | None: ...
+
+    def set(self, key: str, value: bytes, *, ttl_seconds: int) -> None: ...
+
+    def close(self) -> None: ...
+
+
 class SearchPipeline(Protocol):
     def invoke(self, state: dict, config: dict | None = None) -> dict: ...
 

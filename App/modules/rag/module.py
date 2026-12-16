@@ -13,6 +13,7 @@ from App.modules.rag.application.use_cases.ask_question import AskQuestion
 from App.modules.rag.application.use_cases.documents import Documents
 from App.modules.rag.application.use_cases.search_documents import SearchDocuments
 from App.modules.rag.domain.answers.templates import get_disclaimer_footer
+from App.modules.rag.infrastructure.cache.redis_cache import open_cache
 from App.modules.rag.infrastructure.config import catalogs, settings
 from App.modules.rag.infrastructure.llm import gemini
 from App.modules.rag.infrastructure.llm.failures import provider_failure
@@ -52,11 +53,14 @@ async def lifespan(app: FastAPI):
         if options.verified_release_enabled():
             with startup_stage("verified_release_dependencies"):
                 gate.check_configuration()
-        app.state.retriever = text_retriever.TextRetriever()
+        score_cache = open_cache(settings.REDIS_URL)
+        app.state.retriever = text_retriever.TextRetriever(score_cache=score_cache)
     try:
         yield
     finally:
         app.state.retriever.close()
+        if score_cache:
+            score_cache.close()
 
 
 def create_router() -> APIRouter:

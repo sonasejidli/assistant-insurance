@@ -256,6 +256,16 @@ docker compose --env-file App/.env exec -T postgres pg_dump -U insurance insuran
 
 Each module keeps its own migrations, for example in `App/modules/users/infrastructure/migrations/versions/`.
 
+### Reranker cache
+
+Reranking takes most of the time of a search on a CPU. With `REDIS_URL` set (Compose sets it), the scores are kept in Redis for `RERANK_CACHE_TTL_SECONDS` (default 86400, one day), so a repeated question is not scored again. The key is a hash of the question, the passages, the model with its revision and the reranker settings. Any change therefore uses a new key, and old entries expire. Questions, answers and sessions are not stored. Scores are cached only when `RERANK_MODEL_REVISION` is a full commit hash, as in the Docker image.
+
+Redis is optional: without it, or when it cannot be reached, every search is scored as before. To empty the cache:
+
+```sh
+docker compose --env-file App/.env exec redis redis-cli FLUSHDB
+```
+
 ### Updating dependencies
 
 `App/requirements.txt` lists the direct dependencies and `App/requirements.lock` pins every package by version and hash. Docker and CI install only from the lock, so a rebuild keeps the same embedding behavior and index. To update packages, change `requirements.txt` if needed and regenerate the lock:
@@ -302,6 +312,8 @@ $env:DATABASE_TEST_URL = "postgresql://postgres:test@127.0.0.1:15432/postgres"
 python -m unittest tests.users.test_accounts
 docker stop postgres-test
 ```
+
+`REDIS_TEST_URL` does the same for the cache tests in `tests/rag/infrastructure/test_score_cache.py`.
 
 For a Qdrant server, start one and set `QDRANT_TEST_URL` (and `QDRANT_TEST_API_KEY` if it needs a key):
 

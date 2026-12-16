@@ -14,3 +14,4 @@ python-dotenv
 pymupdf
 psycopg[binary]>=3,<4
 alembic>=1,<2
+redis>=5

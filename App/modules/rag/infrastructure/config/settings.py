@@ -61,6 +61,10 @@ RERANK_BATCH_SIZE = int(os.getenv("RERANK_BATCH_SIZE", "8"))
 RERANK_MAX_TOKENS = int(os.getenv("RERANK_MAX_TOKENS", "512"))
 if RERANK_MODE not in {"baseline", "bge_safe"} or RERANK_BATCH_SIZE < 1 or RERANK_MAX_TOKENS < 32:
     raise ValueError("Invalid reranking mode, batch size, or token budget")
+REDIS_URL = os.getenv("REDIS_URL", "").strip()
+RERANK_CACHE_TTL_SECONDS = int(os.getenv("RERANK_CACHE_TTL_SECONDS", "86400"))
+if RERANK_CACHE_TTL_SECONDS < 1:
+    raise ValueError("RERANK_CACHE_TTL_SECONDS must be positive")
 # Selected on the tuning split by evaluation/tune_bm25.py.
 BM25_K1 = 0.3
 BM25_B = 0.0

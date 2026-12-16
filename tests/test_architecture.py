@@ -22,7 +22,8 @@ ENTRY_POINTS = {"main", "bootstrap", "prepare_index", "migrate"}
 # Third-party packages an inner layer may use. Application models validate structured model replies.
 THIRD_PARTY = {"domain": set(), "application": {"pydantic"}}
 # The only place that may use each storage client.
-DRIVERS = {"qdrant_client": "modules/rag/infrastructure/retrieval", "psycopg": "modules/users/infrastructure"}
+DRIVERS = {"qdrant_client": "modules/rag/infrastructure/retrieval", "psycopg": "modules/users/infrastructure",
+           "redis": "modules/rag/infrastructure/cache"}
 
 
 def source_files(app):
@@ -94,8 +95,10 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(found[0], found[1])
         return found[0]
 
-    def test_ci_and_production_use_the_same_postgres(self):
-        self.images(r"postgres:([\w.-]+)")
+    def test_ci_and_production_use_the_same_storage_images(self):
+        for name in ("postgres", "redis"):
+            with self.subTest(name=name):
+                self.images(rf"{name}:([\w.-]+)")
 
     def test_ci_and_production_use_the_same_qdrant_version_as_the_client(self):
         (_, version), = self.images(r"qdrant/qdrant:v([\d.]+)")

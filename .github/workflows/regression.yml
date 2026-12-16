@@ -21,6 +21,10 @@ jobs:
           - 5432:5432
         options: >-
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 5s --health-timeout 3s --health-retries 15
+      redis:
+        image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+        ports:
+          - 6379:6379
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,6 +40,7 @@ jobs:
         env:
           QDRANT_TEST_URL: http://localhost:6333
           DATABASE_TEST_URL: postgresql://postgres:test@localhost:5432/postgres
+          REDIS_TEST_URL: redis://localhost:6379/0
           INTEGRATION_TESTS_REQUIRED: '1'
       - run: python -m evaluation.evaluate_platform ci --output ci-retrieval.json
       - run: >-

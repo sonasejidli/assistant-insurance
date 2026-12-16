@@ -25,12 +25,15 @@ services:
     environment:
       DATABASE_URL: &database postgresql://insurance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in App/.env and pass --env-file App/.env}@postgres:5432/insurance
       QDRANT_URL: http://qdrant:6333
+      REDIS_URL: redis://redis:6379/0
       OMP_NUM_THREADS: ${OMP_NUM_THREADS:-4}
     depends_on:
       qdrant:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_started
     ports:
       - "8000:8000"
     restart: unless-stopped
@@ -58,6 +61,12 @@ services:
       interval: 5s
       timeout: 3s
       retries: 15
+    restart: unless-stopped
+
+  # A cache only: it keeps nothing on disk and drops the least used entries when full.
+  redis:
+    image: redis:8-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
     restart: unless-stopped
 
   qdrant:
