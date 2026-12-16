@@ -5,13 +5,13 @@ from langchain_openrouter import ChatOpenRouter
 from openrouter import OpenRouter
 
 from App.modules.rag.application.ports import Chat, ModelProfile, ModelReply
-from App.modules.rag.infrastructure.config.settings import API_KEY, LLM_MODEL
+from App.modules.rag.infrastructure.config.settings import API_KEY, LLM_EXPANSION_TIMEOUT_MS, LLM_MODEL, LLM_STRUCTURED_TIMEOUT_MS
 from App.modules.rag.infrastructure.llm.provider_calls import invoke_provider, provider_options
 from App.modules.rag.infrastructure.telemetry.langchain import model_usage, tracing_config
 
 
 # These calls fail fast. With retries unset the SDK applies its own connection backoff.
-TIMEOUTS_MS = {"structured": 12_000, "query_expansion": 8_000}
+TIMEOUTS_MS = {"structured": LLM_STRUCTURED_TIMEOUT_MS, "query_expansion": LLM_EXPANSION_TIMEOUT_MS}
 
 
 class OpenRouterModel:

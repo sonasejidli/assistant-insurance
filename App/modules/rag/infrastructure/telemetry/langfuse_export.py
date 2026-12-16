@@ -1,17 +1,17 @@
 """Optional export of request traces to Langfuse."""
 
 import logging
-import os
+
+from App.modules.rag.infrastructure.config.settings import langfuse_enabled, langfuse_endpoint
 
 
 log = logging.getLogger(__name__)
 
 
 def export_trace(trace):
-    if not (os.getenv("LANGFUSE_TRACING_ENABLED", "").lower() in {"1", "true", "yes"}
-            and os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY")):
+    if not langfuse_enabled():
         return
-    endpoint = os.getenv("LANGFUSE_BASE_URL") or os.getenv("LANGFUSE_HOST")
+    endpoint = langfuse_endpoint()
     if endpoint and not endpoint.startswith("https://"):
         log.warning("Telemetry export disabled for a non-HTTPS endpoint")
         return

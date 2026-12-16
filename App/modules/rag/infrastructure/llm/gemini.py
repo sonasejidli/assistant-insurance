@@ -1,17 +1,13 @@
 """Gemini Developer API transport for legal answer drafts. The module implements the DraftModel port."""
 
-import os
 from time import perf_counter
 from types import SimpleNamespace
 
 from App.modules.rag.application.capture import model_attempt, model_response
 from App.modules.rag.application.ports import DraftRequestFailed, IncompleteDraft
 from App.modules.rag.application.tracing import event
-from App.modules.rag.infrastructure.config.settings import GEMINI_MODEL, LLM_GENERATION_PROVIDER
+from App.modules.rag.infrastructure.config.settings import GEMINI_MODEL, GEMINI_TIMEOUT_MS, LLM_GENERATION_PROVIDER, gemini_api_key
 from App.modules.rag.infrastructure.llm.failures import provider_failure
-
-
-TIMEOUT_MS = 12_000
 
 
 def enabled() -> bool:
@@ -19,7 +15,7 @@ def enabled() -> bool:
 
 
 def api_key() -> str:
-    key = os.getenv("GEMINI_API_KEY", "").strip()
+    key = gemini_api_key()
     return "" if key.startswith("gen-lang-client-") else key
 
 
@@ -43,7 +39,7 @@ def generate(prompt, data, *, schema, tokens):
     try:
         if not key or not GEMINI_MODEL:
             raise ValueError("Gemini API key or model is missing")
-        options = types.HttpOptions(timeout=TIMEOUT_MS, retry_options=types.HttpRetryOptions(attempts=1))
+        options = types.HttpOptions(timeout=GEMINI_TIMEOUT_MS, retry_options=types.HttpRetryOptions(attempts=1))
         config = types.GenerateContentConfig(system_instruction=prompt, temperature=0, candidate_count=1,
                                              max_output_tokens=tokens, response_mime_type="application/json",
                                              automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),

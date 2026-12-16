@@ -4,8 +4,9 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
 import logging
-import os
 from time import perf_counter
+
+from App.modules.rag.infrastructure.config.settings import startup_diagnostics
 
 
 log = logging.getLogger(__name__)
@@ -13,7 +14,7 @@ log = logging.getLogger(__name__)
 
 @contextmanager
 def startup_stage(stage, **counts):
-    if os.getenv("RAG_STARTUP_DIAGNOSTICS") != "1":
+    if not startup_diagnostics():
         yield
         return
     started = perf_counter()

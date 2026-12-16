@@ -14,7 +14,7 @@ import logging
 import os
 from pathlib import Path
 
-from App.modules.rag.infrastructure.config.settings import QDRANT_PATH
+from App.modules.rag.infrastructure.config.settings import QDRANT_PATH, prepared_index_required
 
 
 def main():
@@ -45,7 +45,7 @@ def main():
 def prepare(mode: str, manifest: bool):
     if manifest:
         os.environ["RAG_REQUIRE_PREPARED_INDEX"] = "1"
-    elif os.getenv("RAG_REQUIRE_PREPARED_INDEX") == "1":
+    elif prepared_index_required():
         raise SystemExit("Unset RAG_REQUIRE_PREPARED_INDEX during index preparation.")
     from App.modules.rag.application.use_cases.prepare_index import index_manifest
     from App.modules.rag.infrastructure.retrieval import qdrant_collections

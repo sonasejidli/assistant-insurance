@@ -13,6 +13,12 @@ LLM_GENERATION_PROVIDER = os.getenv("LLM_GENERATION_PROVIDER", "openrouter").str
 if LLM_GENERATION_PROVIDER not in {"openrouter", "gemini"}:
     raise ValueError("LLM_GENERATION_PROVIDER must be openrouter or gemini")
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.5-flash-lite").strip()
+# Time limits of provider calls that have to fail fast.
+GEMINI_TIMEOUT_MS = int(os.getenv("GEMINI_TIMEOUT_MS", "12000"))
+LLM_STRUCTURED_TIMEOUT_MS = int(os.getenv("LLM_STRUCTURED_TIMEOUT_MS", "12000"))
+LLM_EXPANSION_TIMEOUT_MS = int(os.getenv("LLM_EXPANSION_TIMEOUT_MS", "8000"))
+if min(GEMINI_TIMEOUT_MS, LLM_STRUCTURED_TIMEOUT_MS, LLM_EXPANSION_TIMEOUT_MS) < 1:
+    raise ValueError("Provider timeouts must be positive")
 LLM_CONTEXT_WINDOW = int(os.getenv("LLM_CONTEXT_WINDOW", "16384"))
 LLM_MAX_OUTPUT_TOKENS = int(os.getenv("LLM_MAX_OUTPUT_TOKENS", "1536"))
 if not 0 < LLM_MAX_OUTPUT_TOKENS < LLM_CONTEXT_WINDOW:
@@ -71,7 +77,29 @@ BM25_B = 0.0
 TOP_K = int(os.getenv("RETRIEVAL_TOP_K", "5"))
 if not 1 <= TOP_K <= 50:
     raise ValueError("RETRIEVAL_TOP_K must be between 1 and 50")
-TEXT_DIR = Path("data/index")
+TEXT_DIR = Path(os.getenv("INDEX_TEXT_DIR", "data/index"))
+
+
+# These are read on every call.
+
+def gemini_api_key() -> str:
+    return os.getenv("GEMINI_API_KEY", "").strip()
+
+
+def prepared_index_required() -> bool:
+    return os.getenv("RAG_REQUIRE_PREPARED_INDEX") == "1"
+
+
+def startup_diagnostics() -> bool:
+    return os.getenv("RAG_STARTUP_DIAGNOSTICS") == "1"
+
+
+def langfuse_enabled() -> bool:
+    return bool(enabled("LANGFUSE_TRACING_ENABLED") and os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"))
+
+
+def langfuse_endpoint() -> str | None:
+    return os.getenv("LANGFUSE_BASE_URL") or os.getenv("LANGFUSE_HOST")
 
 
 class EnvironmentOptions(AnswerOptions):

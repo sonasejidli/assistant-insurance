@@ -2,7 +2,6 @@
 
 import json
 import logging
-import os
 import re
 from collections import defaultdict
 from itertools import takewhile
@@ -21,6 +20,7 @@ from App.modules.rag.domain.legal.documents import APP_METADATA
 from App.modules.rag.infrastructure.config.qdrant import resolve_mode
 from App.modules.rag.infrastructure.config.settings import (
     APP_ENV, QDRANT_API_KEY, QDRANT_COLLECTION, QDRANT_MODE, QDRANT_PATH, QDRANT_TIMEOUT_SECONDS, QDRANT_URL,
+    prepared_index_required,
 )
 from App.modules.rag.infrastructure.telemetry.startup import startup_stage
 
@@ -112,7 +112,7 @@ class QdrantIndex:
 
     def __init__(self, chunks, texts, embed, *, configuration, passages=None, build=None):
         mode = qdrant_mode()
-        self.exact_only = os.getenv("RAG_REQUIRE_PREPARED_INDEX") == "1"
+        self.exact_only = prepared_index_required()
         self.on_server = mode == "server"
         self.build = build if build is not None else not self.on_server and not self.exact_only
         self.embedding_fingerprint = fingerprint(configuration)
