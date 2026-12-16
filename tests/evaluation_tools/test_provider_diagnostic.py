@@ -1,9 +1,11 @@
 import unittest
+from unittest.mock import patch
 
 import httpx
 
 from evaluation.provider_diagnostic import classify, safe_metadata
 from App.application.services.structured_answers import TruncatedProviderOutput
+from App.infrastructure.llm import openrouter
 from evaluation.verified_adversarial import transport
 from evaluation.verified_release_benchmark import execute, inputs
 
@@ -42,7 +44,8 @@ class ProviderDiagnosticTests(unittest.TestCase):
         def truncated(*_args, **_kwargs):
             raise TruncatedProviderOutput()
 
-        capture = execute({"id": "R01"}, base, corpus, True, transport=transport, provider=truncated)
+        with patch.object(openrouter, "API_KEY", "test-key"):  # the provider is replaced, so nothing is sent
+            capture = execute({"id": "R01"}, base, corpus, True, transport=transport, provider=truncated)
         body = capture["response"]["body"]
         self.assertIsNone(body["answer_mode"])
         self.assertEqual(body["sources"], [])
