@@ -6,7 +6,6 @@ from unittest import TestCase
 from unittest.mock import patch
 
 import numpy as np
-from starlette.requests import Request
 
 from App.modules.rag.application.capture import record, recording
 from App.modules.rag.application.options import RetrievalSettings
@@ -17,6 +16,7 @@ from App.modules.rag.module import options, query_planner, question_routes
 from App.modules.rag.presentation import schemas
 from evaluation.gold_framework import read
 from evaluation.rag_run import DRAFT, capture_run, evaluate_case, load, replay, save
+from tests.support import serve
 
 
 class RunCaptureTests(TestCase):
@@ -118,7 +118,7 @@ class RunCaptureTests(TestCase):
         retriever.bm25 = bm25.RetrievalBM25.from_chunks([hit])
         retriever.vector_index = SimpleNamespace(search=lambda *args, **kwargs: [(0, 0.75)])
         retriever.graph = retriever._build_graph()
-        request = Request({"type": "http", "app": SimpleNamespace(state=SimpleNamespace(retriever=retriever))})
+        request = serve(self, retriever)
         query = f"  {case['query']}  "
         raw = "  Sığorta ödənişi. [S1]  "
         with (

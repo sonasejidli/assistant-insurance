@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from App import main
 from App.modules.rag.application.capture import recording
 from App.modules.rag.domain.query import intent
-from App.modules.rag.module import options, query_planner
+from App.modules.rag.module import current_retriever, options, query_planner
 
 
 QUESTION = "Əlillik müəyyən olunarsa, funksiyaların pozulma faizinə görə nə qədər ödənilir?"
@@ -19,7 +19,7 @@ class DisabilityPaymentIntentTests(unittest.TestCase):
         retriever.search.return_value = ([], 0.0)
         with (
             patch.object(options, "intent_llm_enabled", False),
-            patch.object(main.app.state, "retriever", retriever, create=True),
+            patch.object(current_retriever, "value", retriever),
             patch.object(query_planner, "query_experiments", return_value=dict.fromkeys(query_planner.query_experiments(), False)),
             patch.dict("os.environ", {"LEGAL_VERIFIED_RELEASE": "1"}),
             recording() as trace,

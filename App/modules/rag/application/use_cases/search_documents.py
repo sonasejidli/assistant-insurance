@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from App.modules.rag.application.ports import Retriever
+from App.modules.rag.application.ports import RetrieverProvider
 from App.modules.rag.application.services.query_planning import QueryPlanner, resolve_request
 from App.modules.rag.application.tracing import RequestTracer, event
 from App.modules.rag.domain.language.detection import detect_language
@@ -22,15 +22,15 @@ class SearchCommand:
 
 
 class SearchDocuments:
-    def __init__(self, planner: QueryPlanner, tracer: RequestTracer):
+    def __init__(self, planner: QueryPlanner, tracer: RequestTracer, retriever: RetrieverProvider):
         self.planner = planner
         self.tracer = tracer
+        self.retriever = retriever
 
-    def __call__(self, command: SearchCommand, retriever: Retriever, *, client_request_id: str | None = None) -> dict:
-        return self.tracer.run("search_documents", lambda: self.search(command, retriever),
-                               client_request_id=client_request_id)
+    def __call__(self, command: SearchCommand, *, client_request_id: str | None = None) -> dict:
+        return self.tracer.run("search_documents", lambda: self.search(command), client_request_id=client_request_id)
 
-    def search(self, command: SearchCommand, retriever: Retriever) -> dict:
+    def search(self, command: SearchCommand) -> dict:
         text = command.question.strip()
         if len(text) < 3:
             raise InvalidRequest("Please enter a question of at least 3 characters.")
@@ -41,6 +41,7 @@ class SearchDocuments:
             return {"hits": [], "match_type": "clarification", "score": None, "intent": "clarification",
                     "answer": follow_up_clarification(resolution.original, language), "language": language}
         try:
+            retriever = self.retriever()
             experiments = self.planner.query_experiments()
             planned = not direct and any(experiments.values())
             plan = self.planner.plan_query(resolution, command.language, forced=True) if planned else None

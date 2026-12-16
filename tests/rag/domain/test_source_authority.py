@@ -13,7 +13,7 @@ from App.modules.rag.module import legal_answers, options, query_planner, questi
 from App.modules.rag.presentation import schemas
 from evaluation.benchmark_legal_verifier import CORPUS
 from evaluation.gold_framework import read
-from starlette.requests import Request
+from tests.support import serve
 
 
 FIXTURES = read(CORPUS)["sources"]
@@ -108,9 +108,7 @@ class SourceAuthorityTests(unittest.TestCase):
 
     def test_opt_in_routes_context_and_blocks_context_only_citations(self):
         hits, documents, catalog = indexed_fixture("termination", "textbook_title")
-        request = Request({"type": "http", "app": SimpleNamespace(state=SimpleNamespace(
-            retriever=SimpleNamespace(documents=documents, search=lambda *args, **kwargs: (hits, 1))
-        ))})
+        request = serve(self, SimpleNamespace(documents=documents, search=lambda *args, **kwargs: (hits, 1)))
         generated = json.dumps({"claims": [{"text": "Test claim based only on context.", "source_ids": ["S2"]}],
                                 "evidence_status": "sufficient"})
         with (

@@ -6,7 +6,7 @@ import logging
 
 from App.modules.rag.application.capture import current, decision, record
 from App.modules.rag.application.options import AnswerOptions
-from App.modules.rag.application.ports import DraftModel, FailureReporter, LegalCatalogs, Retriever
+from App.modules.rag.application.ports import DraftModel, FailureReporter, LegalCatalogs, Retriever, RetrieverProvider
 from App.modules.rag.application.services.evidence import assemble_evidence, surrounding_evidence
 from App.modules.rag.application.services.free_text_answers import AnswerFormatError
 from App.modules.rag.application.services.query_planning import QueryPlanner, resolve_request
@@ -80,7 +80,8 @@ class Turn:
 class AskQuestion:
     def __init__(self, *, options: AnswerOptions, planner: QueryPlanner, answer_question: Callable[..., str],
                  generate_legal_answer: Callable[..., tuple[str, LegalAnswer]], draft_model: DraftModel,
-                 catalogs: LegalCatalogs, report_failure: FailureReporter, tracer: RequestTracer, release_gate: ReleaseGate):
+                 catalogs: LegalCatalogs, report_failure: FailureReporter, tracer: RequestTracer, release_gate: ReleaseGate,
+                 retriever: RetrieverProvider):
         self.options = options
         self.planner = planner
         self.answer_question = answer_question
@@ -90,8 +91,10 @@ class AskQuestion:
         self.report_failure = report_failure
         self.tracer = tracer
         self.release_gate = release_gate
+        self.retriever = retriever
 
-    def __call__(self, command: AskCommand, retriever: Retriever, *, client_request_id: str | None = None) -> dict:
+    def __call__(self, command: AskCommand, *, client_request_id: str | None = None) -> dict:
+        retriever = self.retriever()
         return self.release_gate.enforce(command, getattr(retriever, "documents", []), lambda: self.tracer.run(
             "ask", lambda: self.answer(command, retriever), client_request_id=client_request_id,
         ))

@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from App import main
 from App.modules.rag.infrastructure.config import catalogs
+from App.modules.rag.module import current_retriever
 from evaluation.verified_release_benchmark import execute, inputs
 
 
@@ -18,7 +19,7 @@ class ChatResponseFlowTests(unittest.TestCase):
 
     def execute(self, case, request_id):
         def send(question, retriever):
-            with patch.object(main.app.state, "retriever", retriever, create=True):
+            with patch.object(current_retriever, "value", retriever):
                 client = TestClient(main.app, raise_server_exceptions=False)
                 try:
                     response = client.post("/ask", json=question.model_dump(mode="json"),

@@ -51,8 +51,7 @@ def select(corpus, fixture):
 
 def pipeline(fixture, docs, hits):
     """Exercise the actual ask, evidence assembly, packing, binding and judge handoff."""
-    from starlette.requests import Request
-    from App.modules.rag.module import ask_use_case, legal_answers, options, query_planner, question_routes
+    from App.modules.rag.module import ask_use_case, current_retriever, legal_answers, options, query_planner, question_routes
     from App.modules.rag.infrastructure.llm import openrouter
     from App.modules.rag.presentation import schemas
 
@@ -80,10 +79,8 @@ def pipeline(fixture, docs, hits):
             ranked_handoffs.append([hit["metadata"]["chunk_id"] for hit in hits])
             return hits, 1.0
 
-        request = Request({"type": "http", "app": SimpleNamespace(state=SimpleNamespace(
-            retriever=SimpleNamespace(documents=docs, search=search)
-        ))})
         with (
+            patch.object(current_retriever, "value", SimpleNamespace(documents=docs, search=search)),
             patch.dict("os.environ", {"LEGAL_SOURCE_AUTHORITY": "1" if enabled else "0"}),
             patch.object(options, "structured_answers", True),
             patch.object(options, "legal_multipart_coverage", False),
@@ -96,7 +93,7 @@ def pipeline(fixture, docs, hits):
             patch.object(legal_answers, "invoke", invoke),
             patch.object(legal_answers, "judge_claims", judge),
         ):
-            response = question_routes.ask(schemas.Question(question=fixture["question"], language="az"), request)
+            response = question_routes.ask(schemas.Question(question=fixture["question"], language="az"), None)
         outcomes["enabled" if enabled else "disabled"] = {
             "ranking": ranked_handoffs[0],
             "packed": {item["id"]: item for item in prompt_items},

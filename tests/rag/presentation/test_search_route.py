@@ -9,9 +9,9 @@ from App import main
 from App.modules.rag.application.services import retrieval
 from App.modules.rag.domain.language import lexical
 from App.modules.rag.infrastructure.retrieval import text_retriever
-from App.modules.rag.module import ask_use_case, document_routes, question_routes
+from App.modules.rag.module import ask_use_case, current_retriever, document_routes, question_routes
 from App.modules.rag.presentation import schemas
-from tests.support import RetrieverCase
+from tests.support import RetrieverCase, serve
 
 
 class SearchRouteWithRetrieverTests(RetrieverCase):
@@ -26,7 +26,7 @@ class SearchRouteWithRetrieverTests(RetrieverCase):
             ("Bu qayda KASKO-ya da aiddir?", "İcbari avtomobil sığortasında sığorta ödənişi necə hesablanır?",
              "İcbari avtomobil sığortasında sığorta ödənişi ilə bağlı qayda KASKO-ya da aiddir?"),
         )
-        with patch.object(main.app.state, "retriever", self.retriever, create=True):
+        with patch.object(current_retriever, "value", self.retriever):
             client = TestClient(main.app)
             for question, prior, standalone in cases:
                 for endpoint in ("/ask", "/search"):
@@ -49,18 +49,18 @@ class SearchRouteWithRetrieverTests(RetrieverCase):
                             self.assertEqual(generate.call_args.kwargs["history"], [prior])
 
     def test_lookup_and_search_endpoints(self):
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=self.retriever)))
+        request = serve(self, self.retriever)
         result = question_routes.search_documents(question_routes.SearchRequest(question="Article 20.0.2", filters=schemas.SearchFilters(law="999-IIIQ")), request)
         self.assertEqual(result["match_type"], "article")
         self.assertIsNone(result["score"])
         self.assertEqual(result["hits"], [self.chunks[0]])
-        self.assertEqual(document_routes.get_article("20.0.2", request, law="999-IIIQ")["hits"], [self.chunks[0]])
+        self.assertEqual(document_routes.get_article("20.0.2", law="999-IIIQ")["hits"], [self.chunks[0]])
         with self.assertRaises(HTTPException) as error:
-            document_routes.get_article("bad", request)
+            document_routes.get_article("bad")
         self.assertEqual(error.exception.status_code, 422)
 
     def test_http_search_and_article_routes(self):
-        with patch.object(main.app.state, "retriever", self.retriever, create=True):
+        with patch.object(current_retriever, "value", self.retriever):
             client = TestClient(main.app)
             response = client.post("/search", json={"question": "Article 20.0.2", "filters": {"law": "999-IIIQ"}})
             self.assertEqual(response.status_code, 200)
@@ -73,7 +73,7 @@ class SearchRouteWithRetrieverTests(RetrieverCase):
 class SearchRouteTests(unittest.TestCase):
     def test_unresolved_followups_ask_for_clarification_without_searching(self):
         search = Mock()
-        with patch.object(main.app.state, "retriever", SimpleNamespace(search=search), create=True):
+        with patch.object(current_retriever, "value", SimpleNamespace(search=search)):
             client = TestClient(main.app)
             for endpoint in ("/ask", "/search"):
                 for history in ([], ["İcbari sığortada avtomobil yanıb və ya oğurlanıbsa ödəniş edilirmi?"],

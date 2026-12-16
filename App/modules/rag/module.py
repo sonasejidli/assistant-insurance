@@ -23,12 +23,22 @@ from App.modules.rag.infrastructure.retrieval import text_retriever
 from App.modules.rag.infrastructure.telemetry.langfuse_export import export_trace
 from App.modules.rag.infrastructure.telemetry.startup import startup_stage
 from App.modules.rag.presentation.http import check_serializable
-from App.modules.rag.presentation.routes import pages
 from App.modules.rag.presentation.routes.documents import DocumentRoutes
+from App.modules.rag.presentation.routes.pages import PageRoutes
 from App.modules.rag.presentation.routes.questions import QuestionRoutes
 from App.shared.presentation.errors import describe_error
 
 
+class CurrentRetriever:
+    """The retriever opened at startup, or None before that."""
+
+    value = None
+
+    def __call__(self):
+        return self.value
+
+
+current_retriever = CurrentRetriever()
 options = settings.answer_options()
 language_model = OpenRouterModel()
 query_planner = QueryPlanner(language_model, options)
@@ -40,11 +50,13 @@ ask_use_case = AskQuestion(
     options=options, planner=query_planner, answer_question=text_answers.answer_question,
     generate_legal_answer=legal_answers.generate_legal_answer, draft_model=gemini, catalogs=catalogs,
     report_failure=provider_failure, tracer=request_tracer, release_gate=gate,
+    retriever=current_retriever,
 )
-document_catalog = Documents(PdfFiles())
+document_catalog = Documents(PdfFiles(), current_retriever)
 
+page_routes = PageRoutes(document_catalog.passage_count)
 document_routes = DocumentRoutes(document_catalog)
-question_routes = QuestionRoutes(ask_use_case, SearchDocuments(query_planner, request_tracer), default_limit=options.top_k)
+question_routes = QuestionRoutes(ask_use_case, SearchDocuments(query_planner, request_tracer, current_retriever), default_limit=options.top_k)
 
 
 @asynccontextmanager
@@ -54,18 +66,18 @@ async def lifespan(app: FastAPI):
             with startup_stage("verified_release_dependencies"):
                 gate.check_configuration()
         score_cache = open_cache(settings.REDIS_URL)
-        app.state.retriever = text_retriever.TextRetriever(score_cache=score_cache)
+        current_retriever.value = text_retriever.TextRetriever(score_cache=score_cache)
     try:
         yield
     finally:
-        app.state.retriever.close()
+        current_retriever.value.close()
         if score_cache:
             score_cache.close()
 
 
 def create_router() -> APIRouter:
     router = APIRouter()
-    for routes in (pages.router, document_routes.router(), question_routes.router()):
+    for routes in (page_routes.router(), document_routes.router(), question_routes.router()):
         router.include_router(routes)
     return router
 

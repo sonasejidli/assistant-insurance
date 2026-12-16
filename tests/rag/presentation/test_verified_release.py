@@ -10,7 +10,7 @@ from App import main
 from App.modules.rag.application.capture import record
 from App.modules.rag.domain.answers import release
 from App.modules.rag.domain.query import resolution
-from App.modules.rag.module import gate, query_planner
+from App.modules.rag.module import current_retriever, gate, query_planner
 from App.modules.rag.presentation import schemas
 from evaluation.legal_answer_quality import inputs
 from evaluation.verified_release_benchmark import FIXTURES, create, evaluate, read
@@ -61,7 +61,7 @@ class VerifiedReleaseTests(unittest.TestCase):
     def test_http_recovery_serializes_without_supported_mode(self):
         retriever = SimpleNamespace(search=lambda *args, **kwargs: ([], 0), documents=[])
         with (patch.dict("os.environ", {"LEGAL_VERIFIED_RELEASE": "1"}),
-              patch.object(main.app.state, "retriever", retriever, create=True)):
+              patch.object(current_retriever, "value", retriever)):
             response = TestClient(main.app).post("/ask", json={"question": "Sığorta ödənişi nə vaxt verilir?"})
         self.assertEqual(response.status_code, 200)
         self.assertIsNone(response.json()["answer_mode"])

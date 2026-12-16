@@ -16,9 +16,9 @@ from App.modules.rag.domain.answers import citations, salary, templates
 from App.modules.rag.domain.query import resolution
 from App.modules.rag.infrastructure.llm import openrouter
 from App.modules.rag.infrastructure.retrieval import text_retriever
-from App.modules.rag.module import ask_use_case, legal_answers, options, query_planner, question_routes, text_answers
+from App.modules.rag.module import ask_use_case, current_retriever, legal_answers, options, query_planner, question_routes, text_answers
 from App.modules.rag.presentation import schemas
-from tests.support import clause, indexed, RetrieverCase, UNINDEXED_REQUEST
+from tests.support import clause, indexed, RetrieverCase, REQUEST, serve
 
 
 MULTI = ("İş qəzası zamanı sığorta ödənişi necə hesablanır, hansı sənədlər tələb olunur "
@@ -35,7 +35,7 @@ def hit(identifier):
 
 class AskRouteWithRetrieverTests(RetrieverCase):
     def test_ask_passes_lexical_evidence_to_generation_below_cosine_threshold(self):
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=self.retriever)))
+        request = serve(self, self.retriever)
         with patch.object(text_retriever, "rerank_documents", side_effect=lambda question, docs: docs), patch.object(
             ask_use_case, "answer_question", return_value="Cavab [S1]"
         ) as generate:
@@ -48,9 +48,7 @@ class AskRouteWithRetrieverTests(RetrieverCase):
 class AskRouteTests(unittest.TestCase):
     def test_low_cosine_evidence_reaches_citation_checked_generation(self):
         hits = [{"doc": "law.txt", "text": "Relevant evidence"}]
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
-            retriever=SimpleNamespace(search=lambda question: (hits, 0.1))
-        )))
+        request = serve(self, SimpleNamespace(search=lambda question: (hits, 0.1)))
         with patch.object(ask_use_case, "answer_question", return_value="Answer [S1].") as generate:
             result = question_routes.ask(schemas.Question(question="What is insurance?", language="en"), request)
         generate.assert_called_once()
@@ -63,7 +61,7 @@ class AskRouteTests(unittest.TestCase):
         hit = {"doc": "law.txt", "text": "Relevant evidence"}
         retriever = SimpleNamespace(search=lambda question: ([hit], 0.9),
                                     documents=[{"doc": "law.txt", "chunks": [hit]}])
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=retriever)))
+        request = serve(self, retriever)
         request_to_provider = httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions")
         rejected = httpx.Response(429, request=request_to_provider, headers={"x-request-id": "fixture-429"},
                                   json={"error": {"code": 429, "message": "internal provider detail"}})
@@ -98,9 +96,7 @@ class AskRouteTests(unittest.TestCase):
 
     def test_api_returns_numbered_sources_for_each_cited_chunk(self):
         hits = [{"text": "one", "doc": "policy.txt"}, {"text": "two", "doc": "policy.txt"}]
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
-            retriever=SimpleNamespace(search=lambda question: (hits, 0.9))
-        )))
+        request = serve(self, SimpleNamespace(search=lambda question: (hits, 0.9)))
         with patch.object(ask_use_case, "answer_question", return_value="Answer [S1][S2]"):
             response = question_routes.ask(schemas.Question(question="What is insurance?", language="en"), request)
         self.assertEqual(response, {"answer": "Answer [S1][S2]",
@@ -110,9 +106,7 @@ class AskRouteTests(unittest.TestCase):
                                     "previews": [], "related_articles": []})
 
     def test_empty_hits_do_not_call_model(self):
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
-            retriever=SimpleNamespace(search=lambda question: ([{"doc": "law.txt", "text": " "}], 0.9))
-        )))
+        request = serve(self, SimpleNamespace(search=lambda question: ([{"doc": "law.txt", "text": " "}], 0.9)))
         with patch.object(ask_use_case, "answer_question") as answer_question:
             response = question_routes.ask(schemas.Question(question="What is insurance?", language="en"), request)
         answer_question.assert_not_called()
@@ -126,7 +120,7 @@ class AskRouteTests(unittest.TestCase):
 
     def test_api_rejects_whitespace_question(self):
         with self.assertRaises(HTTPException):
-            question_routes.ask(schemas.Question(question="   "), UNINDEXED_REQUEST)
+            question_routes.ask(schemas.Question(question="   "), REQUEST)
 
     def test_intent_small_talk_skips_retrieval(self):
         cases = [
@@ -142,7 +136,7 @@ class AskRouteTests(unittest.TestCase):
         for message, intent, lang in cases:
             with self.subTest(message=message):
                 retriever = SimpleNamespace(search=Mock(side_effect=AssertionError('retrieval should not be called')))
-                request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=retriever)))
+                request = serve(self, retriever)
                 with patch.object(ask_use_case, "answer_question") as generate, patch.object(query_planner, "classify_intent") as classify:
                     response = question_routes.ask(schemas.Question(question=message, filters={}), request)
                 retriever.search.assert_not_called()
@@ -160,7 +154,7 @@ class AskRouteTests(unittest.TestCase):
                     self.assertEqual(response["answer"], templates.get_intent_template(lang, intent))
 
     def test_azerbaijani_greeting_uses_requested_wording(self):
-        response = question_routes.ask(schemas.Question(question="salam"), UNINDEXED_REQUEST)
+        response = question_routes.ask(schemas.Question(question="salam"), REQUEST)
         self.assertEqual(response["answer"],
                          "Xoş gəlmisiniz. Mən Azərbaycan sığorta qanunvericiliyi üzrə intellektual axtarış "
                          "köməkçisiyəm. Cavablarımı konkret qanun, maddə və bəndə istinadla təqdim edirəm.")
@@ -169,7 +163,7 @@ class AskRouteTests(unittest.TestCase):
     def test_out_of_scope_skips_retrieval_and_suggests_examples(self):
         message = "what's the weather"
         retriever = SimpleNamespace(search=Mock(side_effect=AssertionError('retrieval should not be called')))
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=retriever)))
+        request = serve(self, retriever)
         response = question_routes.ask(schemas.Question(question=message), request)
         self.assertEqual(response.get('intent'), 'out_of_scope')
         self.assertEqual(response.get('sources'), [])
@@ -186,7 +180,7 @@ class AskRouteTests(unittest.TestCase):
             search=Mock(return_value=(hits, 1.0)),
             documents=[{'doc': 'law.txt', 'metadata': {}, 'chunks': hits}],
         )
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=retriever)))
+        request = serve(self, retriever)
         questions = (
             'Salam, sığorta ödənişi necə hesablanır?',
             'İstehsalatda bədbəxt hadisə kimi hansı hallar qəbul olunur?',
@@ -205,7 +199,7 @@ class AskRouteTests(unittest.TestCase):
 
     def test_ambiguous_standalone_question_asks_for_clarification(self):
         retriever = SimpleNamespace(search=Mock())
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=retriever)))
+        request = serve(self, retriever)
         response = question_routes.ask(schemas.Question(question="What is it?"), request)
         self.assertIn("clarify", response["answer"].lower())
         self.assertEqual(response["sources"], [])
@@ -213,13 +207,13 @@ class AskRouteTests(unittest.TestCase):
 
     def test_standalone_question_does_not_retrieve_with_unrelated_history(self):
         retriever = SimpleNamespace(search=Mock(return_value=([], 0.0)))
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=retriever)))
+        request = serve(self, retriever)
         question_routes.ask(schemas.Question(question="What is motor insurance?", history=["What is a medical claim?"]), request)
         retriever.search.assert_called_once_with("What is motor insurance?")
 
     def test_follow_up_is_rewritten_for_retrieval_but_not_for_generation(self):
         retriever = SimpleNamespace(search=Mock(return_value=([{"doc": "law.txt", "text": "Evidence"}], 0.9)))
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=retriever)))
+        request = serve(self, retriever)
         question = schemas.Question(question="What about exclusions?",
                                  history=["What is motor insurance?", "How does medical insurance work?", "Thanks"])
         with patch.object(ask_use_case, "answer_question", return_value="Answer [S1]") as generate, self.assertLogs(
@@ -241,7 +235,7 @@ class AskRouteTests(unittest.TestCase):
     def test_ambiguous_query_returns_targeted_clarification_without_claims(self):
         hits = [{"doc": "law.pdf", "text": "Evidence"}]
         retriever = SimpleNamespace(search=Mock(return_value=(hits, 0.9)))
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=retriever)))
+        request = serve(self, retriever)
         model = Mock()
         model.invoke.return_value = SimpleNamespace(text="CLARIFY\nDo you mean the premium or the payout?")
         with patch.object(openrouter, "API_KEY", "key"), patch.object(openrouter, "ChatOpenRouter", return_value=model):
@@ -258,9 +252,7 @@ class AskRouteTests(unittest.TestCase):
             {"doc": "law.txt", "text": "Evidence", "metadata": {"article": "1", "clause": "1.1"}},
             {"doc": "other.txt", "text": "The details are regulated elsewhere."},
         ]
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
-            retriever=SimpleNamespace(search=Mock(return_value=(hits, 1.0)))
-        )))
+        request = serve(self, SimpleNamespace(search=Mock(return_value=(hits, 1.0))))
         points = "- Related details are regulated elsewhere. [S2]\n- The rule applies here. [S1]"
         model = Mock()
         model.invoke.return_value = SimpleNamespace(text=citations.PARTIAL_PREFIX + points)
@@ -282,7 +274,7 @@ class AskRouteTests(unittest.TestCase):
             search=Mock(),
             documents=[{"doc": "medical.pdf", "chunks": [hit]}],
         )
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=retriever)))
+        request = serve(self, retriever)
         with patch.object(ask_use_case, "answer_question") as model:
             result = question_routes.ask(schemas.Question(question="mənim maaşım 1000 dır illik nə qədər mənə sığorta düşür"), request)
         model.assert_not_called()
@@ -302,7 +294,7 @@ class AskRouteTests(unittest.TestCase):
         def search(question, filters, article=None):
             law = filters["law"]
             return [{"doc": law + ".txt", "text": "Evidence", "metadata": {"law_name": law}}], 0.9
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=SimpleNamespace(search=search))))
+        request = serve(self, SimpleNamespace(search=search))
         question = schemas.Question(question="Compare exclusions", language="en", mode="comparison", compare_laws=["Law A", "Law B"])
         with patch.object(ask_use_case, "answer_question", return_value="Only first [S1]"):
             result = question_routes.ask(question, request)
@@ -316,7 +308,7 @@ class AskRouteTests(unittest.TestCase):
         hits = [{"doc": "law.txt", "text": "First", "metadata": {"article": "1", "clause": "1.1"}},
                 {"doc": "law.txt", "text": "Second", "metadata": {"article": "2", "clause": "2.1"}}]
         retriever = SimpleNamespace(search=Mock(return_value=(hits, 1.0)))
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=retriever)))
+        request = serve(self, retriever)
         question = schemas.Question(question="Compare articles 1.1 and 2.1", language="en")
         with patch.object(ask_use_case, "answer_question", return_value="First [S1]"):
             self.assertEqual(question_routes.ask(question, request)["answer"], templates.limited_answer("en"))
@@ -325,7 +317,7 @@ class AskRouteTests(unittest.TestCase):
 
     def test_comparison_rejects_overlapping_documents(self):
         retriever = SimpleNamespace(search=lambda *args, **kwargs: ([{"doc": "same.txt", "text": "Evidence"}], 0.9))
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=retriever)))
+        request = serve(self, retriever)
         question = schemas.Question(question="Compare", mode="comparison", compare_laws=["Law A", "Law B"])
         with self.assertRaises(HTTPException) as error:
             question_routes.ask(question, request)
@@ -339,7 +331,7 @@ class AskRouteTests(unittest.TestCase):
         unused = {"doc": "law.txt", "text": "Penalty is 90%."}
         document = {"doc": "law.txt", "chunks": [cited, related, unused]}
         retriever = SimpleNamespace(search=lambda *args, **kwargs: ([cited, unused], 0.9), documents=[document])
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=retriever)))
+        request = serve(self, retriever)
         with patch.object(ask_use_case, "answer_question", return_value="Answer [S1]"):
             result = question_routes.ask(schemas.Question(question="What is the deadline?", mode="limits"), request)
         self.assertEqual([row["value"] for row in result["limits"]], ["10 working days"])
@@ -349,7 +341,7 @@ class AskRouteTests(unittest.TestCase):
 
     def test_not_found_is_localized_without_model_call(self):
         retriever = SimpleNamespace(search=Mock())
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=retriever)))
+        request = serve(self, retriever)
         with patch.object(ask_use_case, "answer_question") as model:
             result = question_routes.ask(schemas.Question(question="Вопрос?", language="ru"), request)
         model.assert_not_called()
@@ -360,7 +352,7 @@ class AskRouteTests(unittest.TestCase):
 
     def test_auto_language_localizes_missing_answer(self):
         retriever = SimpleNamespace(search=lambda *args, **kwargs: ([], 0.0))
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(retriever=retriever)))
+        request = serve(self, retriever)
         for text, language in [("Sığorta ödənişi nədir?", "az"),
                                ("Что такое страхование?", "ru"), ("What is insurance?", "en")]:
             with self.subTest(text=text):
@@ -370,7 +362,7 @@ class AskRouteTests(unittest.TestCase):
 
     def test_ask_structured_returns_compatible_insufficient_schema(self):
         retriever = SimpleNamespace(search=Mock(return_value=([], 0.0)))
-        with patch.object(options, "structured_answers", True), patch.object(main.app.state, "retriever", retriever, create=True):
+        with patch.object(options, "structured_answers", True), patch.object(current_retriever, "value", retriever):
             response = TestClient(main.app).post("/ask", json={"question": "Sığorta ödənişi necə hesablanır?"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["evidence_status"], "insufficient")
@@ -391,7 +383,7 @@ class AskRouteTests(unittest.TestCase):
         invalid = deepcopy(draft)
         invalid["claims"][0]["source_ids"] = ["S99"]
         outputs = [json.dumps(invalid), json.dumps(draft), '{"supported":[true]}']
-        with patch.object(options, "structured_answers", True), patch.object(main.app.state, "retriever", retriever, create=True), \
+        with patch.object(options, "structured_answers", True), patch.object(current_retriever, "value", retriever), \
                 patch.object(ask_use_case, "generate_legal_answer", partial(legal_answers.generate_legal_answer, judge=True)), \
                 patch.object(openrouter, "API_KEY", "test"), patch.object(legal_answers, "invoke", side_effect=outputs):
             response = TestClient(main.app).post("/ask", json={"question": "Sığorta ödənişi hansı müddətdə edilir?"})
@@ -405,7 +397,7 @@ class AskRouteTests(unittest.TestCase):
     def test_unscoped_compulsory_coverage_requests_clarification(self):
         question = "İcbari sığorta nəyi əhatə edir?"
         retriever = Mock(spec=["search"])
-        with patch.object(main.app.state, "retriever", retriever, create=True):
+        with patch.object(current_retriever, "value", retriever):
             response = TestClient(main.app).post("/ask", json={"question": question})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["intent"], "clarification")
@@ -418,7 +410,7 @@ class AskRouteTests(unittest.TestCase):
         question = "What are the exceptions?"
         retriever = Mock(spec=["search", "documents"])
         retriever.search.return_value = ([], 0.0)
-        with patch.object(main.app.state, "retriever", retriever, create=True):
+        with patch.object(current_retriever, "value", retriever):
             response = TestClient(main.app).post("/ask", json={"question": question, "history": [prior]})
         self.assertEqual(response.status_code, 200)
         self.assertNotEqual(response.json().get("intent"), "out_of_scope")
@@ -431,7 +423,7 @@ class AskRouteTests(unittest.TestCase):
         chunks = [hit(str(i)) for i in range(3)]
         retriever.documents = [{"doc": "source.pdf", "chunks": chunks}]
         retriever.search.side_effect = [([chunk], 0.7) for chunk in chunks]
-        with patch.object(main.app.state, "retriever", retriever, create=True), patch.object(options, "query_decomposition", True), \
+        with patch.object(current_retriever, "value", retriever), patch.object(options, "query_decomposition", True), \
                 patch.object(ask_use_case, "answer_question", return_value="1. Cavab [S1]\n2. Cavab [S2]\n3. Cavab [S3]") as answer:
             response = TestClient(main.app).post("/ask", json={"question": MULTI})
         self.assertEqual(response.status_code, 200)

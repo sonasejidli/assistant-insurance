@@ -4,7 +4,7 @@ from fastapi import APIRouter, Request, Response
 
 from App.modules.rag.application.use_cases.ask_question import AskQuestion
 from App.modules.rag.application.use_cases.search_documents import SearchDocuments
-from App.modules.rag.presentation.http import client_request_id, indexed
+from App.modules.rag.presentation.http import client_request_id
 from App.modules.rag.presentation.schemas import Question, ask_command, search_command, search_request
 from App.shared.presentation.errors import translates_errors
 
@@ -17,11 +17,11 @@ class QuestionRoutes:
 
     @translates_errors
     def ask(self, question: Question, request: Request):
-        return self.ask_question(ask_command(question), indexed(request), client_request_id=client_request_id(request))
+        return self.ask_question(ask_command(question), client_request_id=client_request_id(request))
 
     @translates_errors
     def search_documents(self, query, request: Request):
-        return self.search(search_command(query), indexed(request), client_request_id=client_request_id(request))
+        return self.search(search_command(query), client_request_id=client_request_id(request))
 
     def router(self) -> APIRouter:
         router = APIRouter()

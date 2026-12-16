@@ -102,6 +102,10 @@ class Retriever(Protocol):
     def lookup_article(self, number: str, filters: dict | None = None) -> list[dict]: ...
 
 
+# Returns the retriever opened at startup. Use cases ask for it on every request.
+RetrieverProvider = Callable[[], Retriever]
+
+
 class PreparedRetriever(Protocol):
     documents: list[dict]
     vector_index: PreparedIndex

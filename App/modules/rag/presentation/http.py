@@ -16,10 +16,5 @@ def client_request_id(request) -> str | None:
     return None
 
 
-def indexed(request):
-    """The retriever opened at startup, or None before that."""
-    return getattr(request.app.state, "retriever", None)
-
-
 def check_serializable(response: dict) -> None:
     JSONResponse(jsonable_encoder(response))

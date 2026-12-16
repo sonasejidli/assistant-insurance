@@ -20,7 +20,7 @@ from App.modules.rag.domain.answers import release
 from App.modules.rag.domain.answers.templates import limited_answer
 from App.modules.rag.infrastructure.config import catalogs
 from App.modules.rag.infrastructure.llm.provider_calls import invoke_provider
-from App.modules.rag.module import gate, query_planner
+from App.modules.rag.module import current_retriever, gate, query_planner
 from evaluation.gold_framework import HERE, digest, read
 from evaluation.legal_answer_quality import inputs
 from evaluation.rag_run import load, save
@@ -56,7 +56,7 @@ SOURCE_DIRECTIVES = {
 
 
 def transport(question, retriever):
-    with patch.object(main.app.state, "retriever", retriever, create=True):
+    with patch.object(current_retriever, "value", retriever):
         client = TestClient(main.app, raise_server_exceptions=False)
         try:
             response = client.post("/ask", json=question.model_dump(mode="json"))

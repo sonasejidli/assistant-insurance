@@ -4,14 +4,13 @@ from unittest.mock import patch
 
 from App.modules.rag.domain.answers import templates
 from App.modules.rag.infrastructure.retrieval import text_retriever
-from App.modules.rag.module import ask_use_case
-from App.modules.rag.presentation.routes import pages
+from App.modules.rag.module import ask_use_case, page_routes
 
 
 class PageTests(unittest.TestCase):
     def test_opening_has_one_immediate_welcome_without_model_or_timer(self):
         with patch.object(text_retriever, "TextRetriever") as retriever, patch.object(ask_use_case, "answer_question") as model:
-            page = pages.home().body.decode("utf-8")
+            page = page_routes.home().body.decode("utf-8")
         retriever.assert_not_called()
         model.assert_not_called()
         opening = page.split('<p id="welcome" class="intro" lang="az">', 1)[1].split("</p>", 1)[0]

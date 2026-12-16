@@ -10,7 +10,7 @@ from App.modules.rag.domain.answers import templates
 from App.modules.rag.domain.legal import document_parser
 from App.modules.rag.domain.query import intent
 from App.modules.rag.infrastructure.llm import openrouter
-from App.modules.rag.module import ask_use_case, legal_answers, options, query_planner
+from App.modules.rag.module import ask_use_case, current_retriever, legal_answers, options, query_planner
 
 
 MEDICAL_QUESTIONS = (
@@ -48,7 +48,7 @@ class MedicalReferralIntentTests(unittest.TestCase):
                     in_scope = question in MEDICAL_QUESTIONS
                     retriever = Mock(spec=["search"])
                     retriever.search.return_value = ([], 0.0)
-                    with patch.object(main.app.state, "retriever", retriever, create=True), recording() as trace:
+                    with patch.object(current_retriever, "value", retriever), recording() as trace:
                         response = client.post("/ask", json={"question": question, "language": "az"})
                     self.assertEqual(response.status_code, 200)
                     result = response.json()
@@ -87,7 +87,7 @@ class MedicalReferralIntentTests(unittest.TestCase):
         retriever.documents = [document]
         retriever.search.return_value = ([passage], 0.8)
         with (
-            patch.object(main.app.state, "retriever", retriever, create=True),
+            patch.object(current_retriever, "value", retriever),
             patch.object(query_planner, "query_experiments", return_value=dict.fromkeys(query_planner.query_experiments(), False)),
             patch.object(options, "structured_answers", True),
             patch.object(options, "verified_release_enabled", return_value=False),

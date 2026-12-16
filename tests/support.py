@@ -9,13 +9,14 @@ import numpy as np
 from App.modules.rag.domain.legal import document_parser
 from App.modules.rag.infrastructure.config import catalogs  # noqa: F401  (installs the terminology and templates)
 from App.modules.rag.infrastructure.retrieval import qdrant_index, text_retriever
+from App.modules.rag.module import current_retriever
 
 
 # Tests build small indexes in memory unless they choose another kind of Qdrant.
 qdrant_index.APP_ENV, qdrant_index.QDRANT_MODE, qdrant_index.QDRANT_URL, qdrant_index.QDRANT_PATH = "test", "memory", "", ""
 
 
-UNINDEXED_REQUEST = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))
+REQUEST = SimpleNamespace()
 TEST_CONFIGURATION = {"model_repository": "test-model", "dimensions": 2}
 SOURCE = """Sığorta haqqında
 AZƏRBAYCAN RESPUBLİKASININ QANUNU
@@ -45,6 +46,12 @@ def make_chunk(doc, article, clause, text, insurance_type, law, title=""):
         "law_name": law, "law_number": "999-IIIQ" if doc == "medical.pdf" else "111-IQ",
         "article_title": title,
     }}
+
+
+def serve(case, retriever):
+    """Let the routes use this retriever until the test ends. Return a request for calling them directly."""
+    case.enterContext(patch.object(current_retriever, "value", retriever))
+    return REQUEST
 
 
 class RetrieverCase(unittest.TestCase):

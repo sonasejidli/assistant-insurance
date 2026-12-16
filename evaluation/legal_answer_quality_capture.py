@@ -10,11 +10,10 @@ from App.modules.rag.application.capture import model_attempt, record, recording
 
 def capture_case(case, documents, aliases, *, transport=None, provider=None):
     import numpy as np
-    from starlette.requests import Request
 
     from App.modules.rag.application.options import RetrievalSettings
     from App.modules.rag.application.use_cases import ask_question
-    from App.modules.rag.module import ask_use_case, legal_answers, options, query_planner, question_routes
+    from App.modules.rag.module import ask_use_case, current_retriever, legal_answers, options, query_planner, question_routes
     from App.modules.rag.infrastructure.llm import openrouter
     from App.modules.rag.infrastructure.retrieval import bm25, reranker, text_retriever
     from App.modules.rag.presentation import schemas
@@ -34,7 +33,6 @@ def capture_case(case, documents, aliases, *, transport=None, provider=None):
 
     retriever.vector_index = SimpleNamespace(search=dense)
     retriever.graph = retriever._build_graph()
-    request = Request({"type": "http", "app": SimpleNamespace(state=SimpleNamespace(retriever=retriever))})
     actual_generator = legal_answers.generate_legal_answer
     actual_resolver = ask_question.resolve_request
 
@@ -78,6 +76,7 @@ def capture_case(case, documents, aliases, *, transport=None, provider=None):
     with (
         recording() as capture,
         patch.dict("os.environ", {"LEGAL_SOURCE_AUTHORITY": "1", "RAG_METRICS_LOG_ENABLED": "0"}),
+        patch.object(current_retriever, "value", retriever),
         patch.object(options, "top_k", 5),
         patch.object(options, "structured_answers", True),
         patch.object(options, "legal_multipart_coverage", False),
@@ -104,5 +103,5 @@ def capture_case(case, documents, aliases, *, transport=None, provider=None):
         capture["date_input"] = case.get("dates", {})
         question = schemas.Question(question=case["query"], language="az", history=capture["history_input"],
                                  case_dates=capture["date_input"])
-        capture["response"] = transport(question, retriever) if transport else question_routes.ask(question, request)
+        capture["response"] = transport(question, retriever) if transport else question_routes.ask(question, None)
     return capture

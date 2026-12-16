@@ -13,7 +13,6 @@ from statistics import mean
 from math import ceil, isfinite
 from tempfile import NamedTemporaryFile
 from time import perf_counter
-from types import SimpleNamespace
 from uuid import uuid4
 
 from App.modules.rag.application.capture import recording
@@ -307,9 +306,7 @@ def replay(run, dataset, reviews=None):
 
 
 def capture_archived(args, dataset):
-    from starlette.requests import Request
-
-    from App.modules.rag.module import question_routes
+    from App.modules.rag.module import current_retriever, question_routes
     from App.modules.rag.infrastructure.config import settings
     from App.modules.rag.infrastructure.retrieval import bm25, embeddings, text_retriever
     from App.modules.rag.presentation import schemas
@@ -335,9 +332,9 @@ def capture_archived(args, dataset):
     retriever.bm25 = bm25.RetrievalBM25.from_chunks(chunks)
     retriever.graph = retriever._build_graph()
     # No ASGI lifespan or Qdrant client is started by the isolated runner.
+    current_retriever.value = retriever
     def ask_case(case):
-        request = Request({"type": "http", "app": SimpleNamespace(state=SimpleNamespace(retriever=retriever))})
-        return question_routes.ask(schemas.Question(question=case["query"], language="az"), request)
+        return question_routes.ask(schemas.Question(question=case["query"], language="az"), None)
     retry_policy = {"statuses": sorted(set(args.retry_status or [429])), "retry_connect": args.retry_connect,
                     "max_retries": args.max_retries, "base_delay_seconds": args.retry_base_delay,
                     "max_delay_seconds": args.retry_max_delay, "max_wait_seconds": args.retry_wait_budget}
