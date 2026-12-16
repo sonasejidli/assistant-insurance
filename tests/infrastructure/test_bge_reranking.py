@@ -28,12 +28,12 @@ class BGERerankingTests(unittest.TestCase):
     def test_explicit_model_and_device_reach_cross_encoder(self):
         reranker.get_reranker.cache_clear()
         self.addCleanup(reranker.get_reranker.cache_clear)
-        with patch.multiple(reranker, RERANK_MODEL="test/revision", RERANK_DEVICE="cuda:0"), patch.object(
+        with patch.multiple(reranker, RERANK_MODEL="test/revision", RERANK_MODEL_REVISION="abc123", RERANK_DEVICE="cuda:0"), patch.object(
             reranker, "CrossEncoder",
         ) as loader:
             self.assertIs(reranker.get_reranker(), loader.return_value)
             self.assertIs(reranker.get_reranker(), loader.return_value)
-        loader.assert_called_once_with("test/revision", device="cuda:0")
+        loader.assert_called_once_with("test/revision", revision="abc123", device="cuda:0")
 
     def test_bounded_bge_scores_late_exception_and_returns_original_parent(self):
         exception = "İstisna: ödəniş 5000 manat həddinədək verilir."

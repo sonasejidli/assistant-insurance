@@ -1,28 +1,31 @@
-FROM python:3.12-slim AS builder
+# Pinned versions keep the embedding fingerprint stable, so a rebuild never forces a new index.
+FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder
 
 ARG EMBED_MODEL=intfloat/multilingual-e5-large
-ARG EMBED_MODEL_REVISION=main
+ARG EMBED_MODEL_REVISION=3d7cfbdacd47fdda877c5cd8a79fbcc4f2a574f3
 ARG RERANK_MODEL=BAAI/bge-reranker-v2-m3
+ARG RERANK_MODEL_REVISION=953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e
 ENV PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     HF_HOME=/opt/hf \
     EMBED_MODEL=${EMBED_MODEL} \
     EMBED_MODEL_REVISION=${EMBED_MODEL_REVISION} \
     RERANK_MODEL=${RERANK_MODEL} \
+    RERANK_MODEL_REVISION=${RERANK_MODEL_REVISION} \
     PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /build
 RUN python -m venv /opt/venv
-RUN pip install torch --index-url https://download.pytorch.org/whl/cpu
-COPY App/requirements.txt ./requirements.txt
-RUN pip install -r requirements.txt
-RUN python -c "import os; from sentence_transformers import SentenceTransformer, CrossEncoder; SentenceTransformer(os.environ['EMBED_MODEL'], revision=os.environ['EMBED_MODEL_REVISION']); CrossEncoder(os.environ['RERANK_MODEL'])"
+COPY App/requirements.lock ./requirements.lock
+RUN pip install --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.lock
+RUN python -c "import os; from sentence_transformers import SentenceTransformer, CrossEncoder; SentenceTransformer(os.environ['EMBED_MODEL'], revision=os.environ['EMBED_MODEL_REVISION']); CrossEncoder(os.environ['RERANK_MODEL'], revision=os.environ['RERANK_MODEL_REVISION'])"
 
-FROM python:3.12-slim AS runtime
+FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS runtime
 
 ARG EMBED_MODEL=intfloat/multilingual-e5-large
-ARG EMBED_MODEL_REVISION=main
+ARG EMBED_MODEL_REVISION=3d7cfbdacd47fdda877c5cd8a79fbcc4f2a574f3
 ARG RERANK_MODEL=BAAI/bge-reranker-v2-m3
+ARG RERANK_MODEL_REVISION=953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HF_HOME=/opt/hf \
@@ -31,6 +34,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     EMBED_MODEL=${EMBED_MODEL} \
     EMBED_MODEL_REVISION=${EMBED_MODEL_REVISION} \
     RERANK_MODEL=${RERANK_MODEL} \
+    RERANK_MODEL_REVISION=${RERANK_MODEL_REVISION} \
     PATH="/opt/venv/bin:$PATH"
 
 RUN apt-get update \

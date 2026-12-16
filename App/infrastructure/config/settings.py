@@ -54,6 +54,7 @@ if not 1 <= LEGAL_MIN_SUPPORTING_STAGES <= 4:
 if INDEX_CHUNK_CHARS < 1:
     raise ValueError("INDEX_CHUNK_CHARS must be positive")
 RERANK_MODEL = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
+RERANK_MODEL_REVISION = os.getenv("RERANK_MODEL_REVISION", "main")
 QUERY_DECOMPOSITION, QUERY_ROUTING, QUERY_EXPANSION, QUERY_HYDE, INTENT_LLM_ENABLED = (
     os.getenv(name, "").casefold() in {"1", "true", "yes"}
     for name in ("QUERY_DECOMPOSITION", "QUERY_ROUTING", "QUERY_EXPANSION", "QUERY_HYDE", "INTENT_LLM_ENABLED")

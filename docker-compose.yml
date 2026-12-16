@@ -17,8 +17,9 @@ services:
       dockerfile: Dockerfile
       args:
         EMBED_MODEL: ${EMBED_MODEL:-intfloat/multilingual-e5-large}
-        EMBED_MODEL_REVISION: ${EMBED_MODEL_REVISION:-main}
+        EMBED_MODEL_REVISION: ${EMBED_MODEL_REVISION:-3d7cfbdacd47fdda877c5cd8a79fbcc4f2a574f3}
         RERANK_MODEL: ${RERANK_MODEL:-BAAI/bge-reranker-v2-m3}
+        RERANK_MODEL_REVISION: ${RERANK_MODEL_REVISION:-953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e}
     env_file:
       - App/.env
     environment:

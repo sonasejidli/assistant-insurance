@@ -10,6 +10,7 @@ from App.application.services.retrieval import Candidate
 from App.application.tracing import event
 from App.infrastructure.config.settings import (
     RERANK_BATCH_SIZE, RERANK_DEVICE, RERANK_MAX_TOKENS, RERANK_MODE, RERANK_MODEL,
+    RERANK_MODEL_REVISION,
 )
 from App.infrastructure.retrieval.bge_windows import bge_scores
 
@@ -19,7 +20,7 @@ log = logging.getLogger(__name__)
 
 @lru_cache(maxsize=1)
 def get_reranker() -> CrossEncoder:
-    return CrossEncoder(RERANK_MODEL, device=RERANK_DEVICE) if RERANK_DEVICE else CrossEncoder(RERANK_MODEL)
+    return CrossEncoder(RERANK_MODEL, revision=RERANK_MODEL_REVISION, device=RERANK_DEVICE)
 
 
 def reranker_passage(document: Candidate, content: str | None = None) -> str:
