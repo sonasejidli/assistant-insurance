@@ -5,7 +5,7 @@ from typing import Protocol
 
 
 class AccountStore(Protocol):
-    """One open unit of work. Nothing is saved until start_session commits it."""
+    """The storage inside one transaction."""
 
     def add_account(self, email: str, salt: bytes, password_hash: bytes) -> bool: ...
 
@@ -17,4 +17,6 @@ class AccountStore(Protocol):
 
 
 class AccountRepository(Protocol):
+    """Opens transactions. Leaving the block commits, and an exception rolls everything back."""
+
     def open(self) -> AbstractContextManager[AccountStore]: ...

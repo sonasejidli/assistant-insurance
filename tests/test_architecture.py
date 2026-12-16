@@ -18,11 +18,11 @@ LAYERS = {
 }
 # The files other code may import. They connect the layers of their module.
 PUBLIC = {"users": {"module"}, "premiums": {"module"}, "rag": {"module", "prepare_index"}}
-ENTRY_POINTS = {"main", "bootstrap", "prepare_index"}
+ENTRY_POINTS = {"main", "bootstrap", "prepare_index", "migrate"}
 # Third-party packages an inner layer may use. Application models validate structured model replies.
 THIRD_PARTY = {"domain": set(), "application": {"pydantic"}}
 # The only place that may use each storage client.
-DRIVERS = {"qdrant_client": "modules/rag/infrastructure/retrieval"}
+DRIVERS = {"qdrant_client": "modules/rag/infrastructure/retrieval", "psycopg": "modules/users/infrastructure"}
 
 
 def source_files(app):
@@ -85,13 +85,20 @@ def violations(app):
 
 
 class DeploymentTests(unittest.TestCase):
+    def images(self, name):
+        """Find the pinned image in the production and CI files, which have to agree."""
+        files = [(APP.parent / path).read_text(encoding="utf-8")
+                 for path in ("docker-compose.yml", ".github/workflows/regression.yml")]
+        found = [set(re.findall(rf"image: ({name}@sha256:[0-9a-f]{{64}})\n", text)) for text in files]
+        self.assertEqual(len(found[0]), 1)
+        self.assertEqual(found[0], found[1])
+        return found[0]
+
+    def test_ci_and_production_use_the_same_postgres(self):
+        self.images(r"postgres:([\w.-]+)")
+
     def test_ci_and_production_use_the_same_qdrant_version_as_the_client(self):
-        root = APP.parent
-        pattern = r"image: (qdrant/qdrant:v([\d.]+)@sha256:[0-9a-f]{64})\n"
-        images = {tuple(found) for name in ("docker-compose.yml", ".github/workflows/regression.yml")
-                  for found in re.findall(pattern, (root / name).read_text(encoding="utf-8"))}
-        self.assertEqual(len(images), 1)
-        (_, version), = images
+        (_, version), = self.images(r"qdrant/qdrant:v([\d.]+)")
         self.assertIn(f"qdrant-client=={version} ", (APP / "requirements.lock").read_text(encoding="utf-8"))
 
 

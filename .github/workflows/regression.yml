@@ -13,6 +13,14 @@ jobs:
         image: qdrant/qdrant:v1.18.0@sha256:b3063c673f3973877c038eeecc392bad5011f072ee7892b56c9a8e204a3bdea9
         ports:
           - 6333:6333
+      postgres:
+        image: postgres:18-alpine@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-interval 5s --health-timeout 3s --health-retries 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,7 +35,8 @@ jobs:
         run: python -B -m unittest discover -s tests
         env:
           QDRANT_TEST_URL: http://localhost:6333
-          QDRANT_TEST_REQUIRED: '1'
+          DATABASE_TEST_URL: postgresql://postgres:test@localhost:5432/postgres
+          INTEGRATION_TESTS_REQUIRED: '1'
       - run: python -m evaluation.evaluate_platform ci --output ci-retrieval.json
       - run: >-
           python -c "from App.modules.rag.infrastructure.config import settings as s;

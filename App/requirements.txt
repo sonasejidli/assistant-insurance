@@ -12,3 +12,5 @@ rank_bm25
 qdrant-client==1.18.0
 python-dotenv
 pymupdf
+psycopg[binary]>=3,<4
+alembic>=1,<2

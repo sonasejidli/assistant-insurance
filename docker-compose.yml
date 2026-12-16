@@ -23,16 +23,41 @@ services:
     env_file:
       - App/.env
     environment:
-      INSURANCE_ACCOUNTS_DB: /app/var/accounts/accounts.sqlite3
+      DATABASE_URL: &database postgresql://insurance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in App/.env and pass --env-file App/.env}@postgres:5432/insurance
       QDRANT_URL: http://qdrant:6333
       OMP_NUM_THREADS: ${OMP_NUM_THREADS:-4}
     depends_on:
       qdrant:
         condition: service_healthy
-    volumes:
-      - account-storage:/app/var/accounts
+      migrate:
+        condition: service_completed_successfully
     ports:
       - "8000:8000"
+    restart: unless-stopped
+
+  # Brings the database tables up to date, then exits.
+  migrate:
+    image: insurance-assistant-english:latest
+    command: ["python", "-m", "App.migrate"]
+    environment:
+      DATABASE_URL: *database
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:18-alpine@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d
+    environment:
+      POSTGRES_USER: insurance
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in App/.env and pass --env-file App/.env}
+      POSTGRES_DB: insurance
+    volumes:
+      - postgres-storage:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "insurance", "-d", "insurance"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
     restart: unless-stopped
 
   qdrant:
@@ -47,5 +72,5 @@ services:
     restart: unless-stopped
 
 volumes:
-  account-storage:
+  postgres-storage:
   qdrant-storage:

@@ -29,10 +29,11 @@ The answer renderer supports `[S1]` source markers and full citations such as `[
 
 ## Getting Started
 
-1. Create `App/.env` and add your own API key. Replace the placeholder; do not include quotes or commit the real key.
+1. Create `App/.env`, add your own API key and choose a database password of letters and digits. Replace the placeholders; do not include quotes or commit the real values.
 
    ```dotenv
    OPENROUTER_API_KEY=your_openrouter_api_key
+   POSTGRES_PASSWORD=your_database_password
    LLM_MODEL=liquid/lfm-3-1.7b:free
    EMBED_MODEL=intfloat/multilingual-e5-large
    RERANK_MODEL=BAAI/bge-reranker-v2-m3
@@ -52,7 +53,7 @@ The answer renderer supports `[S1]` source markers and full citations such as `[
 
 3. Open `http://127.0.0.1:8002/` for the new frontend. The previous interface remains at `http://localhost:8000/`, with interactive API documentation at `http://localhost:8000/docs` and readiness at `http://localhost:8000/health`. Startup loads the model and checks the index, which takes about 30 seconds; the frontend reports errors until the backend is ready.
 
-The frontend is based on `sonasejidli/azeri-policy-compass` (commit `434996da242a4be005797f4ba1b065195dc541a5`). The landing page links to the live workspace, a sample dashboard, and preview-only sign-in and sign-up forms; account creation and authentication are not connected. The workspace uses the real assistant and passage-preview endpoints; the original prototype's simulated analytics and evaluation pages are not exposed in the integrated interface. Rebuild the frontend after changing its code with `docker compose --env-file App/.env up -d --build frontend`.
+The frontend is based on `sonasejidli/azeri-policy-compass` (commit `434996da242a4be005797f4ba1b065195dc541a5`). The landing page links to the live workspace, a sample dashboard, and sign-in and sign-up forms, which use the account endpoints. The workspace uses the real assistant and passage-preview endpoints; the original prototype's simulated analytics and evaluation pages are not exposed in the integrated interface. Rebuild the frontend after changing its code with `docker compose --env-file App/.env up -d --build frontend`.
 
 ### Optional Gemini answer generation
 
@@ -233,6 +234,28 @@ docker compose --env-file App/.env up -d
 
 `EMBED_MODEL` selects the local multilingual sentence-transformer and `RERANK_MODEL` selects the local multilingual cross-encoder. The Docker build pins both to a commit through `EMBED_MODEL_REVISION` and `RERANK_MODEL_REVISION`. When you choose another model, set its revision in `App/.env` as well, then rebuild so its weights are available in the offline runtime. The models are general-purpose multilingual models.
 
+### Accounts database
+
+Accounts and sessions are stored in PostgreSQL. Compose starts it with a persistent `postgres-storage` volume and runs `python -m App.migrate` before the API, which brings the tables up to date. For a standalone API, set `DATABASE_URL` (for example `postgresql://user:password@host:5432/insurance`, with special characters in the password percent-encoded) and run that command yourself. The API does not start without `DATABASE_URL`. If the database is unreachable, sign-in and sign-up fail and questions keep working.
+
+PostgreSQL applies `POSTGRES_PASSWORD` only when it creates the volume. Changing it later also needs `ALTER USER` in the database.
+
+Earlier versions kept accounts in a SQLite file in the `account-storage` volume. Copy them once, after the new version has started:
+
+```sh
+docker compose --env-file App/.env run --rm -v app_account-storage:/old:ro api python -m App.migrate --import-sqlite /old/accounts.sqlite3
+```
+
+Passwords and sessions keep working, and repeating the command adds nothing twice. The old volume is not changed.
+
+To back the database up:
+
+```sh
+docker compose --env-file App/.env exec -T postgres pg_dump -U insurance insurance > accounts.sql
+```
+
+Each module keeps its own migrations, for example in `App/modules/users/infrastructure/migrations/versions/`.
+
 ### Updating dependencies
 
 `App/requirements.txt` lists the direct dependencies and `App/requirements.lock` pins every package by version and hash. Docker and CI install only from the lock, so a rebuild keeps the same embedding behavior and index. To update packages, change `requirements.txt` if needed and regenerate the lock:
@@ -271,7 +294,16 @@ In a Python environment with the application's dependencies and PyTorch installe
 python -m unittest discover -s tests
 ```
 
-The Qdrant integration tests run in memory and on a temporary local path. To run them against a server as well, start a disposable one and set `QDRANT_TEST_URL` (and `QDRANT_TEST_API_KEY` if it needs a key):
+The account tests run on storage in memory, and the Qdrant tests in memory and on a temporary local path. To run the account tests on PostgreSQL as well, start a disposable server and set `DATABASE_TEST_URL`. Each test uses its own schema:
+
+```powershell
+docker run --rm -d --name postgres-test -e POSTGRES_PASSWORD=test -p 127.0.0.1:15432:5432 postgres:18-alpine
+$env:DATABASE_TEST_URL = "postgresql://postgres:test@127.0.0.1:15432/postgres"
+python -m unittest tests.users.test_accounts
+docker stop postgres-test
+```
+
+For a Qdrant server, start one and set `QDRANT_TEST_URL` (and `QDRANT_TEST_API_KEY` if it needs a key):
 
 ```powershell
 docker run --rm -d --name qdrant-test -p 127.0.0.1:16333:6333 qdrant/qdrant:v1.18.0
@@ -280,13 +312,13 @@ python -m unittest discover -s tests/rag/infrastructure -t . -p "test_qdrant*.py
 docker stop qdrant-test
 ```
 
-Tests that need the server carry the `@integration` marker from `tests/support.py`. Without `QDRANT_TEST_URL` they are skipped. CI sets `QDRANT_TEST_REQUIRED=1`, which turns a missing or unreachable server into a failure.
+Tests that need a server carry the `@integration` marker from `tests/integration.py`. Without the server's variable they are skipped. CI sets `INTEGRATION_TESTS_REQUIRED=1`, which turns a missing or unreachable server into a failure.
 
 ## Security and Privacy
 
 - Keep `App/.env` and API keys private. The repository's `.gitignore` excludes environment files, but ignored files already tracked by Git remain tracked; check before pushing.
 - Questions and retrieved document excerpts are sent to OpenRouter for answer generation. Do not use sensitive documents unless that data sharing is appropriate.
-- No user authentication, role-based access control, administrative upload/re-index panel, audit log, or PII masking is implemented. Do not expose this service publicly or use it for sensitive information. Adding files and restarting the application remains a manual administrative operation.
+- Accounts exist, but questions, search and documents do not require signing in. No role-based access control, administrative upload/re-index panel, audit log, or PII masking is implemented. Do not expose this service publicly or use it for sensitive information. Adding files and restarting the application remains a manual administrative operation.
 - Feedback collection, a reviewed production golden-question dataset, and automated RAGAS evaluation are not implemented. Citation-label validation is not a factuality evaluation.
 - The example texts are test material. Review both the documents and generated answers before relying on them.
 
@@ -299,6 +331,7 @@ App/
   main.py            ASGI entry point (uvicorn App.main:app)
   bootstrap.py       Composition root: connects the modules
   prepare_index.py   Command that prepares the vector index and cleans up old ones
+  migrate.py         Command that creates and updates the database tables
   modules/
     users/           Accounts and sessions
     premiums/        Premium calculator

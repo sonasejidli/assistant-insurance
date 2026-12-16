@@ -1,6 +1,5 @@
 """Fixtures shared by tests in more than one layer."""
 
-import os
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -14,19 +13,6 @@ from App.modules.rag.infrastructure.retrieval import qdrant_index, text_retrieve
 
 # Tests build small indexes in memory unless they choose another kind of Qdrant.
 qdrant_index.APP_ENV, qdrant_index.QDRANT_MODE, qdrant_index.QDRANT_URL, qdrant_index.QDRANT_PATH = "test", "memory", "", ""
-def integration(case):
-    """Mark tests that need a real Qdrant server at QDRANT_TEST_URL.
-
-    Without an address they are skipped, unless QDRANT_TEST_REQUIRED=1 (as in CI) turns that into a failure.
-    """
-    if os.getenv("QDRANT_TEST_URL"):
-        return case
-    if os.getenv("QDRANT_TEST_REQUIRED") == "1":
-        def missing(_):
-            raise RuntimeError("QDRANT_TEST_REQUIRED=1 but QDRANT_TEST_URL is not set")
-        case.setUpClass = classmethod(missing)
-        return case
-    return unittest.skip("Set QDRANT_TEST_URL to run against a Qdrant server")(case)
 
 
 UNINDEXED_REQUEST = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))

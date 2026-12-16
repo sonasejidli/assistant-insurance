@@ -22,7 +22,8 @@ from qdrant_client.http.exceptions import UnexpectedResponse
 from App.modules.rag.infrastructure.retrieval import qdrant_collections, qdrant_index
 from App.modules.rag.infrastructure.retrieval.embeddings import PassageInput
 from evaluation.export_real_insurance_snapshot import export_archives
-from tests.support import TEST_CONFIGURATION, integration
+from tests.integration import integration
+from tests.support import TEST_CONFIGURATION
 
 
 SERVER = os.getenv("QDRANT_TEST_URL", "")
@@ -241,7 +242,7 @@ class LocalPathQdrantTests(PersistentBehaviour, unittest.TestCase):
         self.enterContext(patch.object(qdrant_index, "QDRANT_PATH", folder))
 
 
-@integration
+@integration("QDRANT_TEST_URL")
 class ServerQdrantTests(PersistentBehaviour, unittest.TestCase):
     mode, url = "server", SERVER
 
