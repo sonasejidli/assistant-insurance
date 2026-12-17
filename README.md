@@ -279,7 +279,7 @@ supervisor -> claims -> policy -> legal -> risk -> recommendation -> human revie
 ```
 
 - **Claims** extracts events, dates, amounts and missing documents. **Policy** checks the contract. **Legal** searches the index of this application. **Risk** compares everything and looks for contradictions.
-- A value, clause or legal finding counts only if its quote occurs in the text. Legal references are copied from the index, never written by the model. Dates, limits and the recommendation are computed in code.
+- A value, clause or legal finding counts only if its quote occurs in the text. Legal references are copied from the index, never written by the model. The **Legal** agent uses only laws that fit the type of insurance in the contract. It lists the sources it left out in `excluded_sources`. Dates, limits and the recommendation are computed in code.
 - If an agent fails, the case goes to the expert without a recommendation.
 - `approve` accepts the recommendation, `edit` replaces it, and `reject` closes the case without a decision. To deny a claim, approve a recommendation to deny it or edit the outcome. `reject` and `edit` need a comment.
 - The graph pauses in PostgreSQL, so a decision can come after a restart. The reviewer, time, comment and changes are kept in `claim_reviews`. The saved progress is deleted after the decision.

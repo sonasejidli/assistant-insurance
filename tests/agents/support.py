@@ -24,8 +24,9 @@ CLAIM = Submission(
     policy_text=POLICY, language="en",
 )
 HIT = {"doc": "law.pdf", "text": "58.1. The insurer pays after it receives the police report.",
-       "metadata": {"chunk_id": "passage-1", "law_name": "Compulsory insurance", "law_number": "165-IVQ", "article_number": "58",
-                    "clause": "58.1", "page_number": 34, "is_current": None}}
+       "metadata": {"chunk_id": "passage-1", "law_name": "Insurance activity", "law_number": "1-Q", "article_number": "58",
+                    "clause": "58.1", "page_number": 34, "is_current": None, "legal_document_type": "law", "insurance_type": None,
+                    "chapter": {"number": "5", "title": "Payment"}, "article_title": "Documents"}}
 REPLIES = {
     "ClaimsOutput": {
         "summary": "A parked car was damaged.",
@@ -35,7 +36,7 @@ REPLIES = {
         "claimed_amount": {"value": "1200.50", "currency": "azn", "quote": "The repair costs 1 200,50 AZN"},
         "documents_mentioned_but_not_attached": []},
     "PolicyOutput": {
-        "opinion": "covered", "clause": "The insurer covers damage to the vehicle caused by a collision.",
+        "opinion": "covered", "insurance": {"value": "voluntary", "quote": "Insurance contract."}, "clause": "The insurer covers damage to the vehicle caused by a collision.",
         "start": {"value": "2026-01-01", "quote": "Valid from 01.01.2026"},
         "end": {"value": "2026-12-31", "quote": "to 31.12.2026"},
         "limit": {"value": 5000, "currency": "AZN", "quote": "The limit is 5 000 AZN"},

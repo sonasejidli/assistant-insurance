@@ -19,9 +19,12 @@ class RagLegalSearch:
 
 def passage(hit: dict) -> Passage:
     metadata = hit.get("metadata") or {}
+    chapter = metadata.get("chapter") or {}
     article, page = metadata.get("article_number") or metadata.get("article"), metadata.get("page_number")
     return Passage(SourceReference(
         document=hit["doc"], passage_id=metadata.get("chunk_id"), law_name=metadata.get("law_name"),
         law_number=metadata.get("law_number"), article=str(article) if article else None, clause=metadata.get("clause"),
         page=page if isinstance(page, int) else None, in_force=metadata.get("is_current"),
+        chapter=chapter.get("title"), title=metadata.get("article_title"), kind=metadata.get("legal_document_type"),
+        insurance_type=metadata.get("insurance_type"),
     ), hit["text"])

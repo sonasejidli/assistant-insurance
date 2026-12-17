@@ -50,8 +50,11 @@ def read_contract(output: PolicyOutput, text: str, facts: ClaimFacts, source: Co
     applying = [item for item in output.exclusions if item.applies]
     exclusions = tuple(Exclusion(item.quote, item.explanation) for item in applying if quoted(item.quote, [text]))
     clause = output.clause if quoted(output.clause, [text]) else None
+    insurance_type = output.insurance.value if output.insurance and quoted(output.insurance.quote, [text]) else None
 
     unsupported = [name for name in (*days, *sums) if name not in confirmed]
+    if output.insurance and insurance_type is None:
+        unsupported.append("insurance_type")
     if output.clause and clause is None:
         unsupported.append("clause")
     if len(exclusions) < len(applying):
@@ -61,7 +64,8 @@ def read_contract(output: PolicyOutput, text: str, facts: ClaimFacts, source: Co
     terms = PolicyTerms(**{name: fact.value for name, fact in confirmed.items()},
                         currency=next(iter(currencies)) if len(currencies) == 1 else None)
     return assess_coverage(facts, terms, opinion="undetermined" if uncertain else output.opinion, clause=clause,
-                           exclusions=exclusions, contract=source, unsupported=tuple(unsupported))
+                           exclusions=exclusions, contract=source, unsupported=tuple(unsupported),
+                           insurance_type=insurance_type)
 
 
 def event(facts: ClaimFacts) -> dict:

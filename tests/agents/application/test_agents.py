@@ -11,6 +11,7 @@ from App.modules.agents.application.agents import session
 from App.modules.agents.application.ports import ToolFailed
 from App.modules.agents.application.serialization import dump, load
 from App.modules.agents.domain.claim import Document
+from App.modules.agents.domain.coverage import Coverage
 from App.modules.agents.domain.state import AnalysisState
 from tests.agents.support import CLAIM, HIT, POLICY, REPLIES, FakeModel, FakeSearch, FakeTools, make_team, replies
 
@@ -101,6 +102,7 @@ class PolicyAgentTests(AgentCase):
     def test_contract_covers_the_claim(self):
         coverage = self.coverage()
         self.assertEqual((coverage.status, coverage.contract, coverage.exclusions, coverage.unsupported), ("covered", "submitted", (), ()))
+        self.assertEqual(coverage.insurance_type, "voluntary")
         self.assertEqual((coverage.terms.start, coverage.terms.end, coverage.terms.limit, coverage.terms.currency),
                          (date(2026, 1, 1), date(2026, 12, 31), Decimal(5000), "AZN"))
 
@@ -114,6 +116,7 @@ class PolicyAgentTests(AgentCase):
             ({"clause": "Everything is covered."}, "clause"), ({"exclusions": [invented]}, "exclusions"),
             ({"limit": {"value": 50000, "currency": "AZN", "quote": "The limit is 5 000 AZN"}}, "limit"),
             ({"end": {"value": "2027-12-31", "quote": "to 31.12.2027"}}, "end"),
+            ({"insurance": {"value": "compulsory", "quote": "Compulsory contract"}, "opinion": "undetermined"}, "insurance_type"),
             ({"deductible": {"value": 10, "currency": "AZN", "quote": "A deductible of 10 AZN"}}, "deductible"),
         ):
             with self.subTest(problem=problem):
@@ -134,17 +137,38 @@ class PolicyAgentTests(AgentCase):
 
 
 class LegalAgentTests(AgentCase):
-    def legal(self, search=None, **changes):
+    def legal(self, search=None, insurance_type="voluntary", **changes):
         self.search = search or FakeSearch(HIT)
-        return self.run_agent("legal", AnalysisState(CLAIM, self.facts()), answers=replies(**changes), search=self.search)[0]
+        coverage = Coverage("covered", (), "submitted", insurance_type=insurance_type)
+        return self.run_agent("legal", AnalysisState(CLAIM, self.facts(), coverage), answers=replies(**changes), search=self.search)[0]
 
     def test_references_come_from_the_index(self):
         evidence = self.legal()
         source, = evidence.findings[0].sources
-        self.assertEqual(dump(source), {"document": "law.pdf", "passage_id": "passage-1", "law_name": "Compulsory insurance",
-                                        "law_number": "165-IVQ", "article": "58", "clause": "58.1", "page": 34, "in_force": None})
+        self.assertEqual(dump(source), {"document": "law.pdf", "passage_id": "passage-1", "law_name": "Insurance activity",
+                                        "law_number": "1-Q", "article": "58", "clause": "58.1", "page": 34, "in_force": None,
+                                        "chapter": "Payment", "title": "Documents", "kind": "law", "insurance_type": None})
         self.assertEqual((evidence.warnings, evidence.rejected_findings), (("validity_not_verified",), 0))
-        self.assertEqual(self.search.questions, [("Hansı sənədlər tələb olunur?", 5)])
+        self.assertEqual(self.search.questions, [("Hansı sənədlər tələb olunur?", 20)])
+
+    def test_laws_on_other_types_of_insurance_never_reach_the_model(self):
+        def hit(name, insurance_type, kind="law"):
+            return {**HIT, "metadata": {**HIT["metadata"], "chunk_id": name, "law_name": name, "insurance_type": insurance_type,
+                                        "legal_document_type": kind}}
+
+        hits = (hit("Accidents at work", "occupational"), hit("Compulsory insurance", "compulsory"), hit("Textbook", None, None), HIT)
+        evidence = self.legal(FakeSearch(*hits))
+        self.assertEqual([source.law_name for finding in evidence.findings for source in finding.sources], ["Insurance activity"])
+        self.assertEqual(evidence.excluded_sources, ("Accidents at work", "Compulsory insurance", "Textbook"))
+        request = json.loads(self.model.requests[1][1])
+        self.assertEqual((request["insurance_type"], request["passages"]), ("voluntary", {"P1": {
+            "source": "“Insurance activity” 58.1", "chapter": "Payment", "title": "Documents", "text": HIT["text"]}}))
+        for insurance_type, names in (("compulsory", ["Compulsory insurance", "Insurance activity"]), (None, ["Insurance activity"])):
+            self.legal(FakeSearch(*hits), insurance_type)
+            passages = json.loads(self.model.requests[1][1])["passages"].values()
+            self.assertEqual([item["source"].split("”")[0][1:] for item in passages], names)
+        evidence = self.legal(FakeSearch(*hits[:3]))
+        self.assertEqual((evidence.findings, evidence.warnings, self.model.names), ((), ("no_legal_sources",), ["QuestionsOutput"]))
 
     def test_invented_references_and_quotes_are_dropped(self):
         finding = {"statement": "A rule.", "quote": "after it receives the police report", "passage_ids": ["P7"]}

@@ -121,7 +121,7 @@ class CompleteApplicationTests(DatabaseCase):
             self.sign_in(client, "expert@example.com")
             shown = client.get(f"/claims/analyses/{analysis}").json()
             self.assertEqual((shown["status"], shown["decision"]), ("awaiting_review", None))
-            self.assertEqual(shown["legal"]["findings"][0]["sources"][0]["law_number"], "165-IVQ")
+            self.assertEqual(shown["legal"]["findings"][0]["sources"][0]["law_number"], "1-Q")
             done = client.post(f"/claims/analyses/{analysis}/decision", json={"action": "approve", "comment": "Checked"}).json()
             self.assertEqual((done["status"], done["decision"]["amount"]), ("completed", "1200.50"))
         self.assertEqual(len(model.requests), 5)

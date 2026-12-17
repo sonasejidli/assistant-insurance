@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints
 
 from App.modules.agents.domain.claim import Document
-from App.modules.agents.domain.coverage import CoverageStatus
+from App.modules.agents.domain.coverage import CoverageStatus, InsuranceType
 from App.modules.agents.domain.risk import RelatedClaim, Severity
 
 
@@ -47,8 +47,16 @@ class ExclusionOutput(BaseModel):
     applies: bool
 
 
+class InsuranceFact(BaseModel):
+    value: InsuranceType = Field(description="voluntary: every voluntary contract, such as motor hull (kasko), property or travel, except "
+                                             "medical ones. compulsory: insurance the law requires, such as motor liability. "
+                                             "occupational: accidents at work. medical: health insurance")
+    quote: Quote
+
+
 class PolicyOutput(BaseModel):
     opinion: CoverageStatus
+    insurance: InsuranceFact | None = Field(default=None, description="The type of insurance and the words of the contract that show it")
     clause: Quote | None = None
     start: DateFact | None = None
     end: DateFact | None = None

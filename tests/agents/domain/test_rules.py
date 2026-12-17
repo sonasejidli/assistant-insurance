@@ -9,7 +9,7 @@ from App.modules.agents.domain.claim import ClaimFacts
 from App.modules.agents.domain.coverage import Coverage, Exclusion, PolicyTerms, assess_coverage
 from App.modules.agents.domain.decision import InvalidReview, Recommendation, Review, finalize, recommend
 from App.modules.agents.domain.grounding import amounts, quoted, quotes_amount
-from App.modules.agents.domain.legal import LegalEvidence, Passage, SourceReference, cite
+from App.modules.agents.domain.legal import LegalEvidence, Passage, SourceReference, applies, cite, legal_warnings
 from App.modules.agents.domain.redaction import redact
 from App.modules.agents.domain.risk import RelatedClaim, Risk, RiskAssessment, rule_risks
 from App.modules.agents.domain.state import Step, next_agent
@@ -82,6 +82,31 @@ class CitationTests(unittest.TestCase):
         self.assertEqual([source.document for source in finding.sources], ["a.pdf"])
         self.assertIsNone(cite("It pays.", "pays in 9 days", ["P1"], passages))
         self.assertIsNone(cite("It pays.", "pays in 5 days", ["Article 99"], passages))
+
+    def test_the_names_of_passages_become_references(self):
+        passages = {"P1": Passage(SourceReference("a.pdf", law_name="Law A", article="5", clause="5.1"), "The insurer pays."),
+                    "P12": Passage(SourceReference("b.pdf"), "Other.")}
+        finding = cite("P1-də ödəniş var (P12), P10 and AP1 stay.", "The insurer pays", ["P1"], passages)
+        self.assertEqual(finding.statement, "“Law A” 5.1-də ödəniş var (“b.pdf”), P10 and AP1 stay.")
+
+    def test_only_laws_for_the_type_of_insurance_apply(self):
+        def source(kind, insurance_type=None):
+            return SourceReference("a.pdf", kind=kind, insurance_type=insurance_type)
+
+        for item, contract, expected in (
+            (source("law"), "voluntary", True), (source("law"), None, True),
+            (source("law", "compulsory"), "compulsory", True), (source("law", "compulsory"), "voluntary", False),
+            (source("law", "occupational"), "voluntary", False), (source("law", "occupational"), "compulsory", False),
+            (source("law", "compulsory"), None, False), (source("cabinet_decision"), "voluntary", False),
+            (source("cabinet_decision", "medical"), "medical", True), (source(None), "voluntary", False),
+            (source(None, "compulsory"), "compulsory", False),
+        ):
+            with self.subTest(source=item, contract=contract):
+                self.assertIs(applies(item, contract), expected)
+
+    def test_an_unknown_type_of_insurance_is_pointed_out(self):
+        self.assertEqual(legal_warnings((), "voluntary"), ("no_legal_sources",))
+        self.assertEqual(legal_warnings((), None), ("insurance_type_unknown", "no_legal_sources"))
 
 
 class RiskTests(unittest.TestCase):
