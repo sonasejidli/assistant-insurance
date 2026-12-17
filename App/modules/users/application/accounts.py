@@ -5,7 +5,7 @@ import secrets
 import time
 
 from App.modules.users.application.ports import AccountRepository, AccountStore
-from App.modules.users.domain.accounts import SESSION_AGE
+from App.modules.users.domain.accounts import SESSION_AGE, Account
 from App.shared.application.errors import Conflict, Unauthenticated
 
 
@@ -46,6 +46,16 @@ class Accounts:
         if email is None:
             raise Unauthenticated("session_required")
         return email
+
+    def session_account(self, token: str | None) -> Account:
+        email = self.session_email(token)
+        with self.repository.open() as store:
+            return Account(email, store.is_reviewer(email))
+
+    def set_reviewer(self, email: str, reviewer: bool) -> bool:
+        """Return False if there is no such account."""
+        with self.repository.open() as store:
+            return store.set_reviewer(email.strip().lower(), reviewer)
 
     @staticmethod
     def _start_session(store: AccountStore, email: str, previous_token: str | None) -> str:

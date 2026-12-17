@@ -23,21 +23,24 @@ LAYERS = {
     "presentation": {"domain", "application", "presentation"},
 }
 # The files other code may import. They connect the layers of their module.
-PUBLIC = {"users": {"module"}, "rag": {"module", "prepare_index"}}
+PUBLIC = {"agents": {"module"}, "users": {"module"}, "rag": {"module", "prepare_index"}}
 ENTRY_POINTS = {"main", "bootstrap", "prepare_index", "migrate"}
 # Third-party packages each place may use. Application models validate structured model replies.
 # Infrastructure may use any package except those reserved below.
 THIRD_PARTY = {"domain": set(), "application": {"pydantic"}, "presentation": {"fastapi", "starlette", "pydantic"},
                "module": {"fastapi"}, "bootstrap": {"fastapi"}}
-# The only place that may use each storage client.
-DRIVERS = {"qdrant_client": "modules/rag/infrastructure/retrieval", "psycopg": "modules/users/infrastructure",
-           "redis": "modules/rag/infrastructure/cache"}
-LLM = "modules/rag/infrastructure/llm"
+# The only places that may use each client of a storage or tool server.
+DRIVERS = {"qdrant_client": {"modules/rag/infrastructure/retrieval"},
+           "psycopg": {"modules/users/infrastructure", "modules/agents/infrastructure/persistence"},
+           "redis": {"modules/rag/infrastructure/cache"}, "mcp": {"modules/agents/infrastructure/mcp"}}
+LLM = {"modules/rag/infrastructure/llm", "modules/agents/infrastructure/llm"}
+GRAPH = {"modules/rag/infrastructure", "modules/agents/infrastructure/graph"}
+MIGRATIONS = {"modules/users/infrastructure", "modules/agents/infrastructure/persistence"}
 RESERVED = {
-    **DRIVERS, "sqlalchemy": "modules/users/infrastructure", "alembic": "modules/users/infrastructure",
+    **DRIVERS, "sqlalchemy": MIGRATIONS, "alembic": MIGRATIONS,
     **dict.fromkeys(("openrouter", "langchain_openrouter", "google", "openai", "langchain_openai", "anthropic",
                      "langchain_anthropic", "litellm", "mistralai", "cohere", "groq", "ollama"), LLM),
-    **dict.fromkeys(("langchain", "langchain_core", "langgraph"), "modules/rag/infrastructure"),
+    **dict.fromkeys(("langchain", "langchain_core"), GRAPH | LLM), "langgraph": GRAPH,
 }
 
 # The domain computes. It may use these parts of the standard library, none of which loads code or reaches
@@ -83,6 +86,15 @@ PORTS = {
         "TraceExporter": "App.modules.rag.infrastructure.telemetry.langfuse_export:export_trace",
         # Values that other ports return, so there is no class to compare. Pyright checks them.
         "Chat": None, "Scores": None,
+    },
+    "App.modules.agents.application.ports": {
+        "AgentModel": "App.modules.agents.infrastructure.llm.openrouter:OpenRouterAgentModel",
+        "LegalSearch": "App.modules.agents.infrastructure.rag.legal_search:RagLegalSearch",
+        "ToolGateway": "App.modules.agents.infrastructure.mcp.gateway:McpToolGateway",
+        "Workflow": "App.modules.agents.infrastructure.graph.workflow:LangGraphWorkflow",
+        "AnalysisRepository": "App.modules.agents.infrastructure.persistence.postgres_analyses:PostgresAnalyses",
+        "Background": "App.modules.agents.infrastructure.background:ThreadRunner",
+        "StepLog": "App.modules.agents.infrastructure.telemetry.step_log:log_step",
     },
     "App.modules.users.application.ports": {
         "AccountStore": "App.modules.users.infrastructure.postgres_accounts:PostgresAccountStore",
@@ -187,7 +199,7 @@ def violations(app):
                 valid = source[1] != "domain" or within(module, DOMAIN_LIBRARY)
             else:
                 valid = ((source[1] not in THIRD_PARTY or root in THIRD_PARTY[source[1]])
-                         and (root not in RESERVED or relative.is_relative_to(RESERVED[root])))
+                         and (root not in RESERVED or any(map(relative.is_relative_to, RESERVED[root]))))
             if not valid:
                 found.append(f"{relative.as_posix()}:{line} imports {module}")
         tree = ast.parse(path.read_text(encoding="utf-8-sig"))
@@ -281,6 +293,7 @@ def contract_problems(port, implementation):
     """Compare an implementation, which may be a class, a function or a module, with its port."""
     if get_origin(port) is Callable:
         arguments, result = get_args(port)
+        result = type(None) if result is None else result
         function = implementation.__call__ if inspect.isclass(implementation) else implementation
         own = [None] if inspect.isclass(implementation) else []
         try:
@@ -350,11 +363,11 @@ class ArchitectureTests(unittest.TestCase):
                          set(PUBLIC))
 
     def test_only_the_storage_adapters_import_the_storage_clients(self):
-        for driver, place in DRIVERS.items():
+        for driver, places in DRIVERS.items():
             importers = {path.relative_to(APP).parent.as_posix() for path in source_files(APP)
                          for module, _ in imported_modules(path) if module.split(".")[0] == driver}
             with self.subTest(driver=driver):
-                self.assertEqual(importers, {place})
+                self.assertEqual(importers, places)
 
     def test_forbidden_imports_are_detected(self):
         cases = {
@@ -387,6 +400,16 @@ class ArchitectureTests(unittest.TestCase):
             "modules/users/infrastructure/a.py": ["import langchain_openrouter", "import langgraph"],
             "modules/users/presentation/a.py": ["from App.modules.users.infrastructure import settings",
                                                 "from evaluation import rag_run", "import sqlalchemy", "import alembic"],
+            # The agents reach LangGraph, MCP and Qdrant only through their ports
+            **{f"modules/agents/{layer}/a.py": [
+                "import langgraph", "from langgraph.types import interrupt", "import mcp", "from mcp.client import stdio",
+                "import qdrant_client", "import langchain_core", "import psycopg",
+                "from App.modules.agents.infrastructure.graph import workflow", "from App.modules.rag import module",
+                "from App.modules.rag.domain.legal import passages"] for layer in ("domain", "application", "presentation")},
+            "modules/agents/infrastructure/graph/a.py": ["import mcp", "import qdrant_client", "import langchain_openrouter"],
+            "modules/agents/infrastructure/rag/a.py": ["from App.modules.rag import module", "import qdrant_client", "import langgraph"],
+            "modules/agents/infrastructure/mcp/a.py": ["import langgraph", "import psycopg"],
+            "modules/rag/infrastructure/cache/a.py": ["import mcp"],
             # Modules
             "modules/users/application/a.py": ["from App.modules.rag.domain import fingerprint", "from App.modules.rag import module",
                                                "import App.modules.rag.domain.fingerprint", "from App import bootstrap"],
@@ -414,6 +437,9 @@ class ArchitectureTests(unittest.TestCase):
                                        "import re\nx = re.compile('a')\ny = ElementTree.fromstring('<a/>')\nz = PurePath('a').stem\n",
             "modules/rag/infrastructure/llm/a.py": "from google import genai\nfrom langchain_core import runnables\nimport os\n",
             "modules/rag/infrastructure/retrieval/a.py": "import langgraph\nimport qdrant_client\nimport numpy\n",
+            "modules/agents/application/a.py": "from pydantic import BaseModel\nfrom App.modules.agents.domain import state\n",
+            "modules/agents/infrastructure/graph/a.py": "from langgraph.types import interrupt\nfrom langchain_core import runnables\n",
+            "modules/agents/infrastructure/mcp/a.py": "from mcp import Client\n",
             "modules/users/infrastructure/migrations/a.py": "import alembic\nimport sqlalchemy\n",
             "modules/users/presentation/a.py": "from fastapi import APIRouter\nfrom starlette.datastructures import State\nimport pydantic\n",
             "modules/rag/module.py": "from fastapi import APIRouter\nfrom App.modules.rag.infrastructure.llm import gemini\n",

@@ -6,7 +6,7 @@ from copy import deepcopy
 
 class MemoryAccounts:
     def __init__(self):
-        self.accounts, self.sessions = {}, {}
+        self.accounts, self.sessions, self.reviewers = {}, {}, set()
 
     @contextmanager
     def open(self):
@@ -33,3 +33,10 @@ class MemoryAccounts:
     def session_email(self, token_hash, *, now):
         email, expires_at = self.sessions.get(token_hash, (None, 0))
         return email if expires_at > now else None
+
+    def is_reviewer(self, email):
+        return email in self.reviewers
+
+    def set_reviewer(self, email, reviewer):
+        (self.reviewers.add if reviewer else self.reviewers.discard)(email)
+        return email in self.accounts

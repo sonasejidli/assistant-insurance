@@ -40,6 +40,13 @@ class PostgresAccountStore:
         ).fetchone()
         return row[0] if row else None
 
+    def is_reviewer(self, email: str) -> bool:
+        row = self.db.execute("SELECT reviewer FROM accounts WHERE email = %s", (email,)).fetchone()
+        return bool(row and row[0])
+
+    def set_reviewer(self, email: str, reviewer: bool) -> bool:
+        return self.db.execute("UPDATE accounts SET reviewer = %s WHERE email = %s", (reviewer, email)).rowcount != 0
+
 
 class PostgresAccounts:
     def __init__(self, url: Callable[[], str]):
