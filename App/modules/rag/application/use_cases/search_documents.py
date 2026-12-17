@@ -20,6 +20,7 @@ class SearchCommand:
     article: str | None = None
     language: str = "auto"
     history: list[str] = field(default_factory=list)
+    standalone: bool = False  # asked outside a conversation, so it cannot be a follow-up question
 
 
 class SearchDocuments:
@@ -38,7 +39,7 @@ class SearchDocuments:
         if len(text) < 3:
             raise InvalidRequest("Please enter a question of at least 3 characters.")
         direct = bool(command.article or article_number(text))
-        resolution = self.planner.resolve_request(text, command.history, direct_article=direct)
+        resolution = self.planner.resolve_request(text, command.history, direct_article=direct or command.standalone)
         if resolution.standalone is None:
             language = detect_language(text) if command.language == "auto" else command.language
             return {"hits": [], "match_type": "clarification", "score": None, "intent": "clarification",

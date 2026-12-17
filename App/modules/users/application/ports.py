@@ -15,6 +15,12 @@ class AccountStore(Protocol):
 
     def session_email(self, token_hash: bytes, *, now: int) -> str | None: ...
 
+    def is_reviewer(self, email: str) -> bool: ...
+
+    def set_reviewer(self, email: str, reviewer: bool) -> bool:
+        """Return False if there is no such account."""
+        ...
+
 
 class AccountRepository(Protocol):
     """Opens transactions. Leaving the block commits, and an exception rolls everything back."""

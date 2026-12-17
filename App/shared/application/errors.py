@@ -23,6 +23,10 @@ class Unauthenticated(ApplicationError):
     """Valid credentials or a session are required."""
 
 
+class Forbidden(ApplicationError):
+    """The account may not do this."""
+
+
 class ServiceUnavailable(ApplicationError):
     """A service needed for the request failed."""
 

@@ -263,6 +263,69 @@ Redis is optional: without it, or when it cannot be reached, every search is sco
 docker compose --env-file App/.env exec redis redis-cli FLUSHDB
 ```
 
+### Claim analysis by agents
+
+The `agents` module reads an insurance claim with four agents and prepares a recommendation. An expert decides. It is off unless `AGENTS_ENABLED=1`, and then adds these routes, which need a signed-in account:
+
+| Route | Purpose |
+|---|---|
+| `POST /claims/analyses` | Start an analysis of a description, documents (as text) and a contract. Returns 202 with an `id` |
+| `GET /claims/analyses` | List analyses, newest first. `?status=awaiting_review` shows the open cases |
+| `GET /claims/analyses/{id}` | Findings, sources, recommendation and decision |
+| `POST /claims/analyses/{id}/decision` | `approve`, `reject` or `edit`, for reviewers only |
+
+```text
+supervisor -> claims -> policy -> legal -> risk -> recommendation -> human review (pause) -> final decision
+```
+
+- **Claims** extracts events, dates, amounts and missing documents. **Policy** checks the contract. **Legal** searches the index of this application. **Risk** compares everything and looks for contradictions.
+- A value, clause or legal finding counts only if its quote occurs in the text. Legal references are copied from the index, never written by the model. The **Legal** agent uses only laws that fit the type of insurance in the contract. It lists the sources it left out in `excluded_sources`. Dates, limits and the recommendation are computed in code.
+- If an agent fails, the case goes to the expert without a recommendation.
+- `approve` accepts the recommendation, `edit` replaces it, and `reject` closes the case without a decision. To deny a claim, approve a recommendation to deny it or edit the outcome. `reject` and `edit` need a comment.
+- The graph pauses in PostgreSQL, so a decision can come after a restart. The reviewer, time, comment and changes are kept in `claim_reviews`. The saved progress is deleted after the decision.
+- Submitters do not see risk signals, the recommendation or the expert's comment. Reviewers cannot decide on their own claims.
+- A decision is only recorded here. Nothing is paid or sent.
+
+Let a registered account review claims, or take the right away:
+
+```sh
+docker compose --env-file App/.env run --rm api python -m App.migrate --grant-reviewer expert@example.com
+docker compose --env-file App/.env run --rm api python -m App.migrate --revoke-reviewer expert@example.com
+```
+
+Email addresses are not verified, so make sure the account belongs to that person first.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AGENTS_ENABLED` | off | Turns the module on |
+| `AGENT_LLM_MODEL` | `LLM_MODEL` | OpenRouter model of the agents |
+| `AGENT_LLM_TIMEOUT_MS` | 60000 | Time limit of one model call |
+| `AGENT_MAX_OUTPUT_TOKENS` | 4096 | Size limit of one reply |
+| `AGENT_WORKERS` | 2 | Analyses that run at the same time |
+| `AGENT_EARLY_CLAIM_DAYS` | 30 | Days after the start of the contract in which an event is marked as a risk. **An assumption that the business has to confirm** |
+| `MCP_SERVERS_FILE` | none | JSON file with the MCP servers |
+
+The agents reach external systems only through [MCP](https://modelcontextprotocol.io) servers. No server is included. Without one, the agents use the submitted texts and mark the contract as not verified. List servers like this:
+
+```json
+{"servers": {"insurer": {
+  "url": "https://mcp.insurer.example/mcp",
+  "token_env": "INSURER_MCP_TOKEN",
+  "timeout_seconds": 10,
+  "tools": {"policy": ["get_policy"], "claims": ["get_claim_documents"], "risk": ["find_related_claims"]}
+}}}
+```
+
+`token_env` names the environment variable with the token, so the file holds no secret. A local server uses `command`, `args` and `env` (names of variables to pass on) instead of `url`. `tools` lists what each agent may call, and everything else is refused. With Docker, mount the file into the `api` container. A server has to offer:
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `get_policy` | `policy_number` | `{"policy_number": "...", "text": "..."}` |
+| `get_claim_documents` | `claim_reference` | `{"documents": [{"name": "...", "text": "..."}]}` |
+| `find_related_claims` | `policy_number` | `{"claims": [{"reference": "...", "event_date": "2026-05-12"}]}` |
+
+Each agent writes one `agent_step` log line with its status, time, tokens and counts, without any text of the claim.
+
 ### Updating dependencies
 
 `App/requirements.txt` lists the direct dependencies and `App/requirements.lock` pins every package by version and hash. Docker and CI install only from the lock, so a rebuild keeps the same embedding behavior and index. To update packages, change `requirements.txt` if needed and regenerate the lock:
@@ -317,7 +380,7 @@ python -m unittest tests.users.test_accounts
 docker stop postgres-test
 ```
 
-`REDIS_TEST_URL` does the same for the cache tests in `tests/rag/infrastructure/test_score_cache.py`.
+The same variable runs the tests of the agents module on PostgreSQL (`python -m unittest discover -s tests/agents -t .`). They use prepared model replies and never call a provider. `REDIS_TEST_URL` does the same for the cache tests in `tests/rag/infrastructure/test_score_cache.py`.
 
 For a Qdrant server, start one and set `QDRANT_TEST_URL` (and `QDRANT_TEST_API_KEY` if it needs a key):
 
@@ -334,7 +397,8 @@ Tests that need a server carry the `@integration` marker from `tests/integration
 
 - Keep `App/.env` and API keys private. The repository's `.gitignore` excludes environment files, but ignored files already tracked by Git remain tracked; check before pushing.
 - Questions and retrieved document excerpts are sent to OpenRouter for answer generation. Do not use sensitive documents unless that data sharing is appropriate.
-- Accounts exist, but questions, search and documents do not require signing in. No role-based access control, administrative upload/re-index panel, audit log, or PII masking is implemented. Do not expose this service publicly or use it for sensitive information. Adding files and restarting the application remains a manual administrative operation.
+- Accounts exist, but questions, search and documents do not require signing in. Outside claim analysis, no role-based access control, administrative upload/re-index panel, audit log, or PII masking is implemented. Do not expose this service publicly or use it for sensitive information. Adding files and restarting the application remains a manual administrative operation.
+- Claim analysis sends the claim, the contract and the documents to OpenRouter. Email addresses, phone, card and account numbers, identity codes and number plates are removed first by pattern. Names, addresses and health details are not, so check that the provider may receive them. The full text is stored in PostgreSQL without a deletion period.
 - Feedback collection, a reviewed production golden-question dataset, and automated RAGAS evaluation are not implemented. Citation-label validation is not a factuality evaluation.
 - The example texts are test material. Review both the documents and generated answers before relying on them.
 
@@ -351,6 +415,7 @@ App/
   modules/
     users/           Accounts and sessions
     rag/             Questions, search, documents and the vector index
+    agents/          Claim analysis by agents with approval by an expert
   shared/            Errors and environment loading used by every module
   config/            Terminology, reply templates and release policy (JSON)
   static/            Built-in web page
@@ -372,7 +437,7 @@ infrastructure/      Adapters for storage, models and settings
 presentation/        FastAPI routes and request schemas
 ```
 
-Dependencies point inward: presentation and infrastructure use application and domain, application uses domain, and domain uses neither. Modules never import each other. If one needs something from another, `bootstrap.py` passes it in. `users` and `rag` currently need nothing from each other. `rag/prepare_index.py` is the second public file of `rag`.
+Dependencies point inward: presentation and infrastructure use application and domain, application uses domain, and domain uses neither. Modules never import each other. If one needs something from another, `bootstrap.py` passes it in. That is how `agents` gets the legal search of `rag` and the signed-in account of `users`. `rag/prepare_index.py` is the second public file of `rag`.
 
 To add a module, create its folder, add it to `bootstrap.py` and register it in `PUBLIC` in `tests/test_architecture.py`. To remove one, undo the same three steps and delete its tests. The architecture test fails when an import crosses a module or layer boundary.
 

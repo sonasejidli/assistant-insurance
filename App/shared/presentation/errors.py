@@ -8,7 +8,7 @@ from App.shared.application import errors
 
 
 STATUS = {errors.InvalidRequest: 422, errors.NotFound: 404, errors.Conflict: 409, errors.Unauthenticated: 401,
-          errors.ServiceUnavailable: 503, errors.StorageFailure: 500}
+          errors.Forbidden: 403, errors.ServiceUnavailable: 503, errors.StorageFailure: 500}
 
 
 def http_error(exc: errors.ApplicationError) -> HTTPException:

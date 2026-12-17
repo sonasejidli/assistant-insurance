@@ -7,7 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
 from App.modules.users.application.accounts import Accounts
-from App.modules.users.domain.accounts import SESSION_AGE
+from App.modules.users.domain.accounts import SESSION_AGE, Account
 from App.modules.users.presentation.schemas import Credentials, Registration
 from App.shared.presentation.errors import translates_errors
 
@@ -26,6 +26,17 @@ class AccountRoute(APIRoute):
                 raise HTTPException(422, detail="invalid_account_input") from None
 
         return validate
+
+
+class CurrentAccount:
+    """Finds the signed-in account of a request, for routes of other modules."""
+
+    def __init__(self, accounts: Accounts):
+        self.accounts = accounts
+
+    @translates_errors
+    def __call__(self, request: Request) -> Account:
+        return self.accounts.session_account(request.cookies.get(COOKIE))
 
 
 class AccountRoutes:

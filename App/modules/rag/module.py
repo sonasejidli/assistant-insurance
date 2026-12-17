@@ -12,7 +12,7 @@ from App.modules.rag.application.services.structured_answers import StructuredAn
 from App.modules.rag.application.tracing import RequestTracer
 from App.modules.rag.application.use_cases.ask_question import AskQuestion
 from App.modules.rag.application.use_cases.documents import Documents
-from App.modules.rag.application.use_cases.search_documents import SearchDocuments
+from App.modules.rag.application.use_cases.search_documents import SearchCommand, SearchDocuments
 from App.modules.rag.infrastructure.cache.redis_cache import open_cache
 from App.modules.rag.infrastructure.config import catalogs, settings
 from App.modules.rag.infrastructure.llm import gemini
@@ -61,12 +61,16 @@ class QuestionAnswering:
             report_failure=provider_failure, tracer=self.request_tracer, release_gate=self.gate,
             retriever=self.current_retriever, templates=self.templates,
         )
-        search = SearchDocuments(self.query_planner, self.request_tracer, self.current_retriever, self.templates)
+        self.search_use_case = SearchDocuments(self.query_planner, self.request_tracer, self.current_retriever, self.templates)
         documents = Documents(PdfFiles(), self.current_retriever)
 
         self.page_routes = PageRoutes(documents.passage_count, self.templates)
         self.document_routes = DocumentRoutes(documents)
-        self.question_routes = QuestionRoutes(self.ask_use_case, search, default_limit=self.options.top_k)
+        self.question_routes = QuestionRoutes(self.ask_use_case, self.search_use_case, default_limit=self.options.top_k)
+
+    def find_passages(self, question: str, limit: int) -> dict:
+        """Search for other modules. The passages are in "hits", in the form that /search returns."""
+        return self.search_use_case(SearchCommand(question, limit, standalone=True))
 
     @asynccontextmanager
     async def lifespan(self):
