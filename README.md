@@ -28,10 +28,11 @@ The answer renderer supports  source markers and full citations such as `[Law na
 
 ## Getting Started
 
-1. Create `App/.env` and add your own API key. Replace the placeholder; do not include quotes or commit the real key.
+1. Create `App/.env`, add your own API key and choose a database password of letters and digits. Replace the placeholders; do not include quotes or commit the real values.
 
    ```dotenv
    OPENROUTER_API_KEY=your_openrouter_api_key
+   POSTGRES_PASSWORD=your_database_password
    LLM_MODEL=liquid/lfm-3-1.7b:free
    EMBED_MODEL=intfloat/multilingual-e5-large
    RERANK_MODEL=BAAI/bge-reranker-v2-m3
@@ -39,17 +40,19 @@ The answer renderer supports  source markers and full citations such as `[Law na
 
    `LLM_MODEL`, `EMBED_MODEL`, and `RERANK_MODEL` are optional; the values above are the defaults. The reranker is a separate, sizeable model and is downloaded during the Docker build. You can choose a different OpenRouter model if it is available to your account.
 
-2. From the project root, build and start the application:
+2. From the project root, build the application, prepare the vector index and start:
 
    ```sh
-   docker compose --env-file App/.env up -d --build
+   docker compose --env-file App/.env build
+   docker compose --env-file App/.env run --rm api python -m App.prepare_index
+   docker compose --env-file App/.env up -d
    ```
 
-   The first build downloads Python dependencies and the embedding model. Startup loads the model and indexes the text documents in memory, so it may take a little time.
+   The first build downloads Python dependencies and the models. Preparing the first index encodes every document and can take about 20 minutes on a CPU. Later runs reuse it.
 
-3. Open `http://127.0.0.1:8002/` for the new frontend. The previous interface remains at `http://localhost:8000/`, with interactive API documentation at `http://localhost:8000/docs` and readiness at `http://localhost:8000/health`. Startup indexes the documents and can take several minutes; the frontend reports errors until the backend is ready.
+3. Open `http://127.0.0.1:8002/` for the new frontend. The previous interface remains at `http://localhost:8000/`, with interactive API documentation at `http://localhost:8000/docs` and readiness at `http://localhost:8000/health`. Startup loads the model and checks the index, which takes about 30 seconds; the frontend reports errors until the backend is ready.
 
-The frontend is based on `sonasejidli/azeri-policy-compass` (commit `434996da242a4be005797f4ba1b065195dc541a5`). The landing page links to the live workspace, a sample dashboard, and preview-only sign-in and sign-up forms; account creation and authentication are not connected. The workspace uses the real assistant and passage-preview endpoints; the original prototype's simulated analytics and evaluation pages are not exposed in the integrated interface. Rebuild the frontend after changing its code with `docker compose --env-file App/.env up -d --build frontend`.
+The frontend is based on `sonasejidli/azeri-policy-compass` (commit `434996da242a4be005797f4ba1b065195dc541a5`). The landing page links to the live workspace, a sample dashboard, and sign-in and sign-up forms, which use the account endpoints. The workspace uses the real assistant and passage-preview endpoints; the original prototype's simulated analytics and evaluation pages are not exposed in the integrated interface. Rebuild the frontend after changing its code with `docker compose --env-file App/.env up -d --build frontend`.
 
 ### Optional Gemini answer generation
 
@@ -97,8 +100,6 @@ Topic modes are model instructions, not certified legal rules. The API's `limits
 
 `previews` and `related_articles` contain links to indexed passages. Opening a preview shows its text and, if its full normalized text appears on exactly one extracted PDF page, a link to that page. Cross-page, repeated, OCR-altered, or otherwise unmatched text has no page link; no page is guessed. Preview and PDF endpoints are publicly accessible like the existing document endpoints.
 
-For standalone arithmetic, send `{"base_azn": "11000", "rate_percent": "1"}` to `POST /calculate`. The result is `110.00` AZN. This only multiplies the user-supplied base and rate; it does not derive or validate legal rates, thresholds, eligibility, or tiered formulas. Consult cited provisions separately.
-
 For retrieval without answer generation, send a request to `POST /search`:
 
 ```json
@@ -145,49 +146,62 @@ After RRF, `BAAI/bge-reranker-v2-m3` scores a shortlist against the same standal
 
 Run `python evaluation/evaluate_reranker.py` to reproduce the Azerbaijani evaluation. On nine synthetic questions with three closely related candidates each, the relevant passage ranked first on 5/9 with RRF, 8/9 with the text-only cross-encoder, and 9/9 with the contextual cross-encoder. MRR was 0.778, 0.944, and 1.000 respectively. Law metadata resolved the case with identical wording in different insurance rules. This measures passage ordering within the labeled candidate sets. Production relevance remains unverified.
 
-The [Azerbaijani insurance retrieval benchmark](evaluation/insurance_benchmark_report.md) compares seven retrieval configurations across 108 labeled queries. Run `python evaluation/benchmark_insurance.py` to regenerate the quality, latency, and salary-threshold results using local Qdrant and the configured embedding and reranking models.
+The Azerbaijani insurance retrieval benchmark compares seven retrieval configurations across 108 labeled queries. Run `python evaluation/benchmark_insurance.py` to regenerate the quality, latency, and salary-threshold results using local Qdrant and the configured embedding and reranking models.
 
-The [paired before-and-after benchmark](evaluation/insurance_before_after_report.md) holds the original fixture and models constant while comparing the older retrieval path with tokenizer-aware children and shared follow-up resolution. Run `python evaluation/compare_insurance_retrieval.py` to regenerate the measured report and per-query results in isolated in-memory indexes.
+The paired before-and-after benchmark holds the original fixture and models constant while comparing the older retrieval path with tokenizer-aware children and shared follow-up resolution. Run `python evaluation/compare_insurance_retrieval.py` to regenerate the measured report and per-query results in isolated in-memory indexes.
 
-The [real-corpus evaluation](evaluation/real_insurance_review_guide.md) is a separate 164-query Azerbaijani dataset. The draft judgments reference frozen indexed passages and require domain-expert approval for final scores.
+The real-corpus evaluation is a separate 164-query Azerbaijani dataset. The draft judgments reference frozen indexed passages and require domain-expert approval for final scores.
 
 The [gold evaluation and calibration report](evaluation/gold_framework_report.md) records source verification, pending reviews, draft metrics, and commands for paired scoring and held-out calibration.
 
-The [expert annotation workflow](evaluation/expert_review_workflow.md) provides independent review and adjudication forms, a coverage report, and versioned calibration split instructions.
+The expert annotation workflow (`evaluation/expert_review.py`) provides independent review and adjudication forms, a coverage report, and versioned calibration split instructions.
 
 The [local expert review dashboard](evaluation/review_dashboard_guide.md) provides role-based review, progress tracking, and exports for the existing gold release gate.
 
 The [Phase 1 query-understanding layer](evaluation/query_planning_report.md) documents intent routes, conservative multipart planning, topic routing, and opt-in LLM and HyDE experiments. The retrieval experiments are disabled by default and use the same public API and citation fields.
 
-The [legal evidence report](evaluation/legal_evidence_report.md) covers contextual headers, verified cross-references, version awareness, and opt-in structured answers. It includes the paired header experiment, rollout flags, and the human-reviewed faithfulness calibration input format.
+Contextual headers, verified cross-references, version awareness and structured answers are opt-in. Each is controlled by an environment flag that defaults to off.
 
 The [platform readiness review](evaluation/platform_readiness.md) documents the evaluation workflows, privacy-preserving tracing, source coverage, and release gates.
 
-The [reliability follow-up report](evaluation/reliability_followup.md) records the multipart and answer-guard experiments, the opt-in authoritative-source overlay, and the 93-page OCR recovery.
-
 The [passage retrieval trace](evaluation/passage_retrieval_root_cause.md) documents the Civil Code and tariff failures, the opt-in provision branch, and the multipart completeness checks.
-
-The [multipart evidence completion report](evaluation/multipart_completion_report.md) documents `LEGAL_MULTIPART_COVERAGE`, the six-case regression suite, and passage-level attribution.
 
 The current reranker already uses BGE. `RERANK_MODE=baseline` retains the original scoring path. Set `RERANK_MODE=bge_safe` to opt into token-checked scoring with bounded overlapping passage windows. The strongest window score ranks the complete original parent, and the full parent remains available to context assembly and citation. The same model selection variable, `RERANK_MODEL`, applies to both policies. Rebuild the Docker image before using a different model so its weights are cached for offline runtime.
 
 The experimental path supports `RERANK_BATCH_SIZE` (default 8) and `RERANK_MAX_TOKENS` (default 512, capped by the actual model and tokenizer limits). `RERANK_DEVICE` can be set to `cpu` or a supported GPU device such as `cuda:0`. A CUDA-capable runtime and Torch build are needed for GPU inference. `RERANK_TOP_K` controls the scoring shortlist and `RETRIEVAL_TOP_K` controls the default result count. The existing explicit `/search` limit continues to override the default.
 
-See the [baseline reranking audit](evaluation/bge_reranking_audit.md) and [held-out BGE policy experiment](evaluation/bge_reranking_report.md). The experimental comparison uses frozen source labels and an isolated archive export from the [real-corpus evaluation](evaluation/real_insurance_review_guide.md).
+`evaluation/evaluate_bge_reranking.py` compares the policies. It uses frozen source labels and an isolated archive export from the real-corpus evaluation.
 
 BM25 retains legal terms as surface tokens and adds distinct tokens for article and clause IDs, law numbers, amounts with currency, and percentages. Equivalent formats such as `5 000 manat` and `5000 AZN`, or `2,50 faiz` and `2.5%`, match the same value. Explicit article queries still use exact lookup.
 
-Docker Compose runs Qdrant with a persistent `qdrant-storage` volume. For a standalone API, set `QDRANT_URL` and optionally `QDRANT_API_KEY` to use a server, or set `QDRANT_PATH` for a persistent local index in a single process. Without either setting, the API uses in-memory Qdrant. The collection name uses `QDRANT_COLLECTION` as a prefix and changes with the corpus, metadata, or embedding model. Startup reuses complete collections and leaves earlier versions available.
+Docker Compose runs Qdrant with a persistent `qdrant-storage` volume. For a standalone API, set `QDRANT_URL` and optionally `QDRANT_API_KEY` to use a server, or set `QDRANT_PATH` for a persistent local index. Qdrant locks that folder for one process, and applications within the process share it. Without either setting, startup fails with an error. In-memory Qdrant has to be chosen with `QDRANT_MODE=memory` and works only with `APP_ENV=development` or `APP_ENV=test` (the default is `production`). `QDRANT_MODE` can also be `server` or `local`. Startup checks the URL format and the API key, and stops if the server cannot be reached or rejects the key. The collection name uses `QDRANT_COLLECTION` as a prefix and changes with the corpus, metadata, or embedding model. `QDRANT_TIMEOUT_SECONDS` (default 30) limits each indexing request. Indexing retries timeouts and temporary server errors; a search waits at most 5 seconds per attempt and retries once if the connection drops or the server is briefly unavailable.
 
 The existing PDF and text ingestion pipeline still preserves pages and legal hierarchy. It prefers sentence boundaries within a passage and uses `INDEX_CHUNK_CHARS` (default `1200`) as its character budget. The lexical and semantic branches run through LangGraph, followed by fusion, reranking, and evidence selection. Generation consumes the selected passages separately.
 
-Before vector indexing, the active embedding tokenizer counts each full input, including the title, prefix, and special tokens. `EMBED_TARGET_TOKENS=0` uses the model's effective limit (512 for multilingual E5). A positive target can lower that budget. `EMBED_OVERLAP_TOKENS` defaults to 24 and caps the repeated context where a complete clause segment or word sequence fits. Oversized parents become vector-only child excerpts. The splitter prefers subsection, sentence, and semicolon boundaries and falls back to whole words when needed. It preserves each parent's page and legal metadata and logs old and new token counts, plus heuristic markers for legal information in the formerly omitted text. See the [embedding truncation evaluation](evaluation/embedding_truncation_report.md) for corpus results and target selection.
+Before vector indexing, the active embedding tokenizer counts each full input, including the title, prefix, and special tokens. `EMBED_TARGET_TOKENS=0` uses the model's effective limit (512 for multilingual E5). A positive target can lower that budget. `EMBED_OVERLAP_TOKENS` defaults to 24 and caps the repeated context where a complete clause segment or word sequence fits. Oversized parents become vector-only child excerpts. The splitter prefers subsection, sentence, and semicolon boundaries and falls back to whole words when needed. It preserves each parent's page and legal metadata and logs old and new token counts, plus heuristic markers for legal information in the formerly omitted text. `evaluation/evaluate_embedding_truncation.py` measures the effect on the corpus.
 
 Qdrant ranks a parent by its best matching child. Parent IDs remain valid and each child records its offsets into the full passage. BM25, reranking, citations, and answer generation continue to use the complete parent passage. The passage encoder rejects input that would exceed the model limit.
 
 The collection metadata records a SHA-256 fingerprint of the embedding configuration and the configuration itself. It includes the resolved model and tokenizer revision, tokenizer configuration, dimension, pooling, prefixes, normalization, input limit, relevant library versions, and chunking policy. Vector reuse requires the same fingerprint and the exact passage input. Identical inputs are encoded once, even when several passages retain distinct citations. The collection is usable after the indexer validates its configuration, vector dimensions, point IDs, and point fingerprints. Interrupted uploads in the same configuration resume from validated points.
 
-The first startup with configuration fingerprints builds a new collection. Collections created by earlier code lack this provenance and are left intact while the corpus is re-encoded. A later configuration change also builds a separate collection, and the indexer leaves all previous collections available. Allow time for the first full reindex. For a deployment that must keep serving during the rebuild, validate the updated API against the shared Qdrant instance on a separate port before switching traffic.
+With a Qdrant server, the API never builds an index. `python -m App.prepare_index` builds a new collection next to the current one, validates it, and then switches the `{QDRANT_COLLECTION}_active` alias in one step. `{QDRANT_COLLECTION}_previous` points to the collection it replaced. The running API stays on its own collection throughout, so it keeps answering until you restart it on the new version. A restart takes about 30 seconds. Local and in-memory indexes are still built on first use.
+
+At startup the API compares the stored embedding settings (model, revision, vector size, library versions and so on) with its own:
+
+| Difference | What the API does |
+|---|---|
+| None | Uses the collection |
+| Only library versions | Logs an error that names them and keeps serving from the active collection |
+| Model, vector size, other embedding settings, or documents | Logs an error and does not start until `prepare_index` has run |
+
+`RAG_REQUIRE_PREPARED_INDEX=1` also refuses the second case.
+
+Old collections are never deleted automatically. List them, and delete those marked `old` once the new version works. The active and previous collections are always kept. Do not delete while an index is being built, because its collection is listed as `old` until it is complete.
+
+```sh
+docker compose --env-file App/.env run --rm api python -m App.prepare_index --cleanup
+docker compose --env-file App/.env run --rm api python -m App.prepare_index --cleanup --delete
+```
 
 Each payload includes the document and chunk IDs, filename and format, PDF page, section and article, original extracted text, and available chapter, clause, amendment-note IDs, and cross-references. Internal cross-references include the target chunk ID. PDF chunks stay on a single page while retaining legal hierarchy across page breaks. The preview opens the recorded page. Text files leave page numbers unset. When the parser cannot align a chunk to the extracted source text, the payload keeps the parsed text and records `original_text_verbatim: false`.
 
@@ -201,19 +215,66 @@ Generated answers must use valid supplied source markers and cite each factual s
 
 ## Documents and Configuration
 
-Place UTF-8 `.txt` or text-based `.pdf` documents in `data/index/`. The application builds an in-memory index on startup; no database or persistent version history is currently configured. PDF pages without extractable text are logged and skipped: run OCR externally before ingestion for scanned PDFs. Cleanup normalizes spaced Azerbaijani headings and joins wrapped lines; it does not run OCR or correct OCR recognition errors. Long passages preferentially split at sentence boundaries, with a word-boundary fallback for long sentences.
+Place UTF-8 `.txt` or text-based `.pdf` documents in `data/index/`. PDF pages without extractable text are logged and skipped: run OCR externally before ingestion for scanned PDFs. Cleanup normalizes spaced Azerbaijani headings and joins wrapped lines; it does not run OCR or correct OCR recognition errors. Long passages preferentially split at sentence boundaries, with a word-boundary fallback for long sentences.
 
 For legal texts, metadata and categories are inferred heuristically and may be missing or inaccurate. Cross-references link numbered provisions within the same document only, and unresolved targets have a null `target_chunk`. Editorial note definitions beginning with `[number]` are stored separately when present; references to missing notes remain as markers. The source document must actually contain the notes.
 
 Use `GET /documents` to list indexed documents, `GET /documents/{name}/versions` to list supplied snapshots, and `GET /documents/{name}/versions/{filename}` to view their chunks, references, and notes. `{name}` is the filename stem before an optional `@` (for example, `law.txt` and `law@2020-01-01.txt` belong to `law`). These endpoints show supplied files only; amendment notes do not reconstruct past legal text. Versions are indexed independently and may both appear in search results.
 
-Rebuild and recreate the container after adding or changing documents:
+After adding or changing documents, or updating the application, build the new version and its index while the old one keeps running, then switch:
 
 ```sh
-docker compose --env-file App/.env up -d --build
+docker compose --env-file App/.env build
+docker compose --env-file App/.env run --rm api python -m App.prepare_index
+docker compose --env-file App/.env up -d
 ```
 
-`EMBED_MODEL` selects the local multilingual sentence-transformer and `RERANK_MODEL` selects the local multilingual cross-encoder. For Hugging Face models, `EMBED_MODEL_REVISION` defaults to `main`. Startup resolves it to an immutable commit and loads both the model and tokenizer from that snapshot. Set it to a full commit hash in `App/.env` and rebuild to reproduce the same artifacts across image builds. Rebuild after changing either model so its weights are available in the offline runtime. The models are general-purpose multilingual models.
+`EMBED_MODEL` selects the local multilingual sentence-transformer and `RERANK_MODEL` selects the local multilingual cross-encoder. The Docker build pins both to a commit through `EMBED_MODEL_REVISION` and `RERANK_MODEL_REVISION`. When you choose another model, set its revision in `App/.env` as well, then rebuild so its weights are available in the offline runtime. The models are general-purpose multilingual models.
+
+### Accounts database
+
+Accounts and sessions are stored in PostgreSQL. Compose starts it with a persistent `postgres-storage` volume and runs `python -m App.migrate` before the API, which brings the tables up to date. For a standalone API, set `DATABASE_URL` (for example `postgresql://user:password@host:5432/insurance`, with special characters in the password percent-encoded) and run that command yourself. The API does not start without `DATABASE_URL`. If the database is unreachable, sign-in and sign-up fail and questions keep working.
+
+PostgreSQL applies `POSTGRES_PASSWORD` only when it creates the volume. Changing it later also needs `ALTER USER` in the database.
+
+Earlier versions kept accounts in a SQLite file in the `account-storage` volume. Copy them once, after the new version has started:
+
+```sh
+docker compose --env-file App/.env run --rm -v app_account-storage:/old:ro api python -m App.migrate --import-sqlite /old/accounts.sqlite3
+```
+
+Passwords and sessions keep working, and repeating the command adds nothing twice. The old volume is not changed.
+
+To back the database up:
+
+```sh
+docker compose --env-file App/.env exec -T postgres pg_dump -U insurance insurance > accounts.sql
+```
+
+Each module keeps its own migrations, for example in `App/modules/users/infrastructure/migrations/versions/`.
+
+### Reranker cache
+
+Reranking takes most of the time of a search on a CPU. With `REDIS_URL` set (Compose sets it), the scores are kept in Redis for `RERANK_CACHE_TTL_SECONDS` (default 86400, one day), so a repeated question is not scored again. The key is a hash of the question, the passages, the model with its revision and the reranker settings. Any change therefore uses a new key, and old entries expire. Questions, answers and sessions are not stored. Scores are cached only when `RERANK_MODEL_REVISION` is a full commit hash, as in the Docker image.
+
+Redis is optional: without it, or when it cannot be reached, every search is scored as before. To empty the cache:
+
+```sh
+docker compose --env-file App/.env exec redis redis-cli FLUSHDB
+```
+
+### Updating dependencies
+
+`App/requirements.txt` lists the direct dependencies and `App/requirements.lock` pins every package by version and hash. Docker and CI install only from the lock, so a rebuild keeps the same embedding behavior and index. To update packages, change `requirements.txt` if needed and regenerate the lock:
+
+```sh
+cd App
+uv pip compile requirements.txt --upgrade --python-version 3.12 --python-platform x86_64-manylinux_2_28 --torch-backend cpu --generate-hashes --no-annotate --custom-compile-command "see README: Updating dependencies" -o requirements.lock
+```
+
+Use `--upgrade-package NAME` instead of `--upgrade` to change one package. A new version of torch, transformers, tokenizers or sentence-transformers needs a new index. Keep `qdrant-client` on the version of the Qdrant image in `docker-compose.yml` and `.github/workflows/regression.yml`.
+
+### Other settings
 
 To opt in to metadata-only Langfuse tracing, set `LANGFUSE_TRACING_ENABLED=true`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and optionally an HTTPS `LANGFUSE_BASE_URL` in `App/.env`. The exporter sends stage timings, scores, source IDs, and validation outcomes. It omits raw request and answer text. Configure project access and retention under the [observability deployment guidance](evaluation/platform_readiness.md#observability-and-privacy) before enabling export.
 
@@ -232,7 +293,7 @@ docker compose --env-file App/.env down
 
 ## Tests
 
-For a small synthetic retrieval smoke evaluation with the configured embedding and reranking models, run `python evaluation/evaluate_rag.py`. It prints per-query rankings, mean recall@3 and MRR@3; `--k` changes the cutoff. The seven examples are synthetic and are not a representative legal benchmark, so these metrics do not establish production accuracy or factual grounding. The evaluation does not call the generation API. Build a reviewed, representative set of real queries and source passages to measure production quality.
+For a small synthetic retrieval smoke evaluation with the configured embedding and reranking models, run `python evaluation/evaluate_rag.py`. Without a Qdrant server, set `QDRANT_MODE=memory` and `APP_ENV=development` first. It prints per-query rankings, mean recall@3 and MRR@3; `--k` changes the cutoff. The seven examples are synthetic and are not a representative legal benchmark, so these metrics do not establish production accuracy or factual grounding. The evaluation does not call the generation API. Build a reviewed, representative set of real queries and source passages to measure production quality.
 
 In a Python environment with the application's dependencies and PyTorch installed, run:
 
@@ -240,20 +301,140 @@ In a Python environment with the application's dependencies and PyTorch installe
 python -m unittest discover -s tests
 ```
 
+Check the types with [Pyright](https://github.com/microsoft/pyright) 1.1.414, as CI does. `pyrightconfig.json` covers all of `App`:
+
+```sh
+pip install pyright==1.1.414
+pyright
+```
+
+The account tests run on storage in memory, and the Qdrant tests in memory and on a temporary local path. To run the account tests on PostgreSQL as well, start a disposable server and set `DATABASE_TEST_URL`. Each test uses its own schema:
+
+```powershell
+docker run --rm -d --name postgres-test -e POSTGRES_PASSWORD=test -p 127.0.0.1:15432:5432 postgres:18-alpine
+$env:DATABASE_TEST_URL = "postgresql://postgres:test@127.0.0.1:15432/postgres"
+python -m unittest tests.users.test_accounts
+docker stop postgres-test
+```
+
+`REDIS_TEST_URL` does the same for the cache tests in `tests/rag/infrastructure/test_score_cache.py`.
+
+For a Qdrant server, start one and set `QDRANT_TEST_URL` (and `QDRANT_TEST_API_KEY` if it needs a key):
+
+```powershell
+docker run --rm -d --name qdrant-test -p 127.0.0.1:16333:6333 qdrant/qdrant:v1.18.0
+$env:QDRANT_TEST_URL = "http://127.0.0.1:16333"
+python -m unittest discover -s tests/rag/infrastructure -t . -p "test_qdrant*.py"
+docker stop qdrant-test
+```
+
+Tests that need a server carry the `@integration` marker from `tests/integration.py`. Without the server's variable they are skipped. CI sets `INTEGRATION_TESTS_REQUIRED=1`, which turns a missing or unreachable server into a failure.
+
 ## Security and Privacy
 
 - Keep `App/.env` and API keys private. The repository's `.gitignore` excludes environment files, but ignored files already tracked by Git remain tracked; check before pushing.
 - Questions and retrieved document excerpts are sent to OpenRouter for answer generation. Do not use sensitive documents unless that data sharing is appropriate.
-- No user authentication, role-based access control, administrative upload/re-index panel, audit log, or PII masking is implemented. Do not expose this service publicly or use it for sensitive information. Adding files and restarting the application remains a manual administrative operation.
+- Accounts exist, but questions, search and documents do not require signing in. No role-based access control, administrative upload/re-index panel, audit log, or PII masking is implemented. Do not expose this service publicly or use it for sensitive information. Adding files and restarting the application remains a manual administrative operation.
 - Feedback collection, a reviewed production golden-question dataset, and automated RAGAS evaluation are not implemented. Citation-label validation is not a factuality evaluation.
 - The example texts are test material. Review both the documents and generated answers before relying on them.
 
 ## Project Structure
 
+The backend is a modular monolith: one deployment, split into modules that each have their own layers.
+
 ```text
-App/                 API, retrieval, model configuration, and web interface
-data/index/          Text documents used for retrieval
-tests/               Application tests
+App/
+  main.py            ASGI entry point (uvicorn App.main:app)
+  bootstrap.py       Composition root: connects the modules
+  prepare_index.py   Command that prepares the vector index and cleans up old ones
+  migrate.py         Command that creates and updates the database tables
+  modules/
+    users/           Accounts and sessions
+    rag/             Questions, search, documents and the vector index
+  shared/            Errors and environment loading used by every module
+  config/            Terminology, reply templates and release policy (JSON)
+  static/            Built-in web page
+frontend/            React interface
+evaluation/          Benchmarks, reviews and answer scoring
+data/                Legal documents and source versions
+tests/               Tests, in one folder per module and layer
 Dockerfile           Application image definition
 docker-compose.yml   Local container configuration
+```
+
+Inside a module:
+
+```text
+module.py            Public interface. Builds the module and is the only file other code imports.
+domain/              Business rules (standard library only)
+application/         Use cases and the ports they depend on
+infrastructure/      Adapters for storage, models and settings
+presentation/        FastAPI routes and request schemas
+```
+
+Dependencies point inward: presentation and infrastructure use application and domain, application uses domain, and domain uses neither. Modules never import each other. If one needs something from another, `bootstrap.py` passes it in. `users` and `rag` currently need nothing from each other. `rag/prepare_index.py` is the second public file of `rag`.
+
+To add a module, create its folder, add it to `bootstrap.py` and register it in `PUBLIC` in `tests/test_architecture.py`. To remove one, undo the same three steps and delete its tests. The architecture test fails when an import crosses a module or layer boundary.
+
+`rag.QuestionAnswering` holds everything one application needs: its settings, terminology, reply templates, use cases and retriever. `create_app()` builds a new one each time, so several applications can run in one process without sharing a retriever. The retriever and the Redis cache open at startup and are released at shutdown, and the cache is also released when the retriever fails to open or close. The embedding and reranker models are large and only read, so each is loaded once per process and shared. Settings come from the environment of the process, so they are the same for every application in it. Scripts and tests reach the objects of `App.main` through `evaluation/application.py`.
+
+`tests/test_architecture.py` also checks that:
+
+- the domain uses only listed parts of the standard library, with no dynamic imports and no file, network, database or environment access
+- each storage client and model SDK stays in the adapter folder that owns it
+- `main.py`, `bootstrap.py` and the `module.py` files it calls contain wiring only: no calculations, comparisons of values or other decisions
+- every port is listed in `PORTS` with its implementation, and their members, arguments and types agree. Pyright checks the types in full.
+
+### How the modular monolith was built
+
+The backend began as one folder of Python files in which routes, business rules, storage and model calls were mixed. It was rebuilt in small steps, each in its own commit, without changing the API.
+
+**1. Separate the layers** (`2a6d502`). Every file went into `domain`, `application`, `infrastructure` or `presentation`. Business rules moved out of the routes, the model client and the retriever.
+
+**2. Enforce the layers with a test** (`436994e`). `tests/test_architecture.py` reads the imports of every file and fails when one points outward.
+
+**3. Split the layers into modules** (`ba60ec9`). The code was divided by business capability: `users`, `rag` and a premium calculator, `premiums`, which has since been removed. Each module got its own layers. Only code that every module needs went to `shared`.
+
+**4. Give each module one entrance** (`ba60ec9`). `module.py` builds the module and hides everything behind it. This is the one in `users`:
+
+```python
+def create_router() -> APIRouter:
+    return AccountRoutes(Accounts(PostgresAccounts(database_url)), always_secure=secure_cookie).router()
+```
+
+**5. Connect the modules in one place** (`ba60ec9`). The calculator showed a legal notice that belongs to `rag`. Instead of importing `rag`, it received the function from `App/bootstrap.py`:
+
+```python
+app.include_router(users.create_router())
+app.include_router(rag.create_router())
+app.include_router(premiums.create_router(rag.disclaimer))
+```
+
+The architecture test now checks module boundaries as well as layers.
+
+**6. Move the remaining rules inward** (`56be339`). The email rule, the minimum password length and the session age moved to `users/domain`, so the routes, schemas and use cases share one definition.
+
+**7. Put storage behind a port** (`29bd7f5`). The use cases depend on an interface in `users/application/ports.py`:
+
+```python
+class AccountRepository(Protocol):
+    """Opens transactions. Leaving the block commits, and an exception rolls everything back."""
+
+    def open(self) -> AbstractContextManager[AccountStore]: ...
+```
+
+`PostgresAccounts` in `users/infrastructure` implements it. PostgreSQL replaced SQLite there, and the tests use storage in memory.
+
+**8. Add the cache as an adapter** (`f8e1d69`). Redis keeps reranker scores. Only `rag/infrastructure/cache` uses the Redis client, and searches work without it.
+
+**9. Pass in what was still fetched** (`32ba8d5`, `2e1cdb1`). Adapters take their configuration from the settings files instead of the environment. Use cases receive the retriever instead of getting it from a route.
+
+**10. Remove hidden setup.** Importing the catalogs used to load the JSON files into global objects that the domain read. Now `module.py` loads the terminology and templates and passes them to the code that uses them.
+
+To confirm that behavior stayed the same, 1,570 recorded requests were replayed after the module split and again after step 9. Both runs matched the original responses.
+
+Run the boundary check with:
+
+```bash
+python -m unittest tests.test_architecture
 ```

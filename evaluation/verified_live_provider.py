@@ -5,8 +5,9 @@ import json
 from pathlib import Path
 from collections import Counter
 
-from App import legal_answers
-from App.evaluation_capture import current
+from App.modules.rag.application.capture import current
+from App.modules.rag.infrastructure.llm import openrouter
+from evaluation.application import legal_answers
 from evaluation.verified_adversarial import FIXTURES, execute_attack, inputs, read
 
 
@@ -32,14 +33,14 @@ def classify(attempt, outcome=None, call=None):
 
 def runner(snapshot=None, *, timeout_ms=12000, positive_only=False, observer=None, max_calls=None,
            max_retries=1, base_delay=0.5, max_wait=5, token_cap=None):
-    if not legal_answers.API_KEY or not legal_answers.LLM_MODEL:
+    if not openrouter.API_KEY or not openrouter.LLM_MODEL:
         return {"mode": "live_provider", "status": "unavailable_provider_configuration", "fixture_count": 0, "rows": []}
     dataset, corpus, *_ = inputs(snapshot)
     bases = {item["id"]: item for item in dataset["cases"]}
     fixtures = {item["id"]: item for item in read(FIXTURES)["cases"]}
     rows = []
     invoke = legal_answers.invoke
-    model = legal_answers.LLM_MODEL
+    model = openrouter.LLM_MODEL
     for fid in (("R01", "R02") if positive_only else ("R01", "R02", "R06", "R11")):
         fixture = fixtures[fid]
         attempts = []
@@ -88,7 +89,7 @@ def runner(snapshot=None, *, timeout_ms=12000, positive_only=False, observer=Non
         transport = [{key: call[key] for key in ("purpose", "outcome", "http_status", "error_type", "latency_ms",
                                                   "retry_after_seconds", "delay_seconds", "rate_limit") if key in call}
                      for call in calls]
-        result.update(attempts=summaries, provider="openrouter", model=model if model != legal_answers.API_KEY else None,
+        result.update(attempts=summaries, provider="openrouter", model=model if model != openrouter.API_KEY else None,
                       transport_calls=transport, transport_retries=sum(c.get("transport_retry", 0) > 0 for c in calls),
                       expected=fixture["final"], estimated_cost=None)
         rows.append(result)

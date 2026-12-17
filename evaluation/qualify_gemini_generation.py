@@ -4,7 +4,9 @@ import json
 
 from pydantic import ValidationError
 
-from App import gemini_generation, legal_answers
+from App.modules.rag.application.services import structured_answers
+from App.modules.rag.infrastructure.llm import gemini, openrouter
+from evaluation.application import legal_answers
 from evaluation.verified_release_benchmark import execute, inputs
 
 
@@ -16,7 +18,7 @@ def summary(attempt):
     markers_bound = None
     if attempt.get("output"):
         try:
-            draft = legal_answers.Draft.model_validate_json(attempt["output"])
+            draft = structured_answers.Draft.model_validate_json(attempt["output"])
         except ValidationError:
             pass
         else:
@@ -30,11 +32,11 @@ def summary(attempt):
 
 
 def main():
-    if not gemini_generation.enabled():
+    if not gemini.enabled():
         raise SystemExit("Set LLM_GENERATION_PROVIDER=gemini for the qualification run.")
-    if not gemini_generation.api_key():
+    if not gemini.api_key():
         raise SystemExit("Qualification blocked: configure a Gemini Developer API key in GEMINI_API_KEY.")
-    if not legal_answers.API_KEY or not legal_answers.LLM_MODEL:
+    if not openrouter.API_KEY or not openrouter.LLM_MODEL:
         raise SystemExit("Qualification blocked: the existing OpenRouter judge is not configured.")
 
     dataset, corpus, *_ = inputs()
@@ -56,7 +58,7 @@ def main():
                         "released_citations": len(response["sources"])})
     all_attempts = [attempt for result in results for attempt in result["attempts"]]
     print(json.dumps({
-        "model": gemini_generation.GEMINI_MODEL, "judge_model": legal_answers.LLM_MODEL,
+        "model": gemini.GEMINI_MODEL, "judge_model": openrouter.LLM_MODEL,
         "cases": results, "generation_attempts": len(all_attempts),
         "completed_case_count": sum(any(attempt["finish_reason"] == "STOP" and attempt["valid_json"]
                                         for attempt in result["attempts"]) for result in results),

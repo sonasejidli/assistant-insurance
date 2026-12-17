@@ -41,7 +41,7 @@ def startup_events(name):
     logs = subprocess.run(["docker", "logs", name], capture_output=True, encoding="utf-8", errors="replace",
                           check=True, timeout=30)
     return [json.loads(line.split("rag_startup ", 1)[1]) for line in (logs.stdout + logs.stderr).splitlines()
-            if line.startswith("INFO:App.observability:rag_startup ")]
+            if line.startswith("INFO:App.modules.rag.infrastructure.telemetry.startup:rag_startup ")]
 
 
 def smoke(image, *, deadline_seconds=420, fixture_corpus=None, prepared_volume=None):
@@ -68,9 +68,9 @@ def smoke(image, *, deadline_seconds=420, fixture_corpus=None, prepared_volume=N
                    "expected_gate": value == "1"}
             if value == "1":
                 packaged = docker("exec", name, "python", "-c",
-                                  "from App.verified_release import configuration; "
-                                  "from evaluation.verify_legal_scope_v2 import verify_case; "
-                                  "print(bool(configuration()[0]) and callable(verify_case))")
+                                  "from App.modules.rag.infrastructure.config.catalogs import verified_release; "
+                                  "from App.modules.rag.domain.legal.scope_verifier import verify_case; "
+                                  "print(bool(verified_release()[0]) and callable(verify_case))")
                 row["packaged_verifier"] = packaged == "True"
                 restarted = time.monotonic()
                 docker("restart", name)

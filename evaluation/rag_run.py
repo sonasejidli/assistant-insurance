@@ -13,10 +13,9 @@ from statistics import mean
 from math import ceil, isfinite
 from tempfile import NamedTemporaryFile
 from time import perf_counter
-from types import SimpleNamespace
 from uuid import uuid4
 
-from App.evaluation_capture import recording
+from App.modules.rag.application.capture import recording
 from evaluation.evaluate_latest_seven import ANSWER_MODES, evidence_pairs, score, validate
 from evaluation.gold_framework import HERE, digest, read, retrieval_scores
 
@@ -307,9 +306,10 @@ def replay(run, dataset, reviews=None):
 
 
 def capture_archived(args, dataset):
-    from starlette.requests import Request
-
-    from App import embedding, main, settings, text_search
+    from evaluation.application import current_retriever, question_routes, terminology
+    from App.modules.rag.infrastructure.config import settings
+    from App.modules.rag.infrastructure.retrieval import bm25, embeddings, text_retriever
+    from App.modules.rag.presentation import schemas
     from evaluation.evaluate_real_insurance import read_archives, verify_archives
 
     if not ID.fullmatch(args.run_id) or not 1 <= args.provider_timeout_ms <= 120_000:
@@ -319,22 +319,23 @@ def capture_archived(args, dataset):
     documents = read(args.snapshot)
     validate(dataset, documents)
     chunks = [chunk for document in documents for chunk in document["chunks"]]
-    encoder = embedding.embedding_configuration()
+    encoder = embeddings.embedding_configuration()
     archives = read_archives(args.vectors, chunks, encoder["dimensions"], encoder["model_repository"])
     archive = archives[0 if args.archive == "before" else 1]
     verify_archives([archive])
     with args.vectors.open("rb") as stream:
         archive_sha256 = file_digest(stream, "sha256").hexdigest()
 
-    retriever = text_search.TextRetriever.__new__(text_search.TextRetriever)
-    retriever.settings = settings.RetrievalSettings.from_env()
+    retriever = text_retriever.TextRetriever.__new__(text_retriever.TextRetriever)
+    retriever.settings = settings.retrieval_settings()
     retriever.chunks, retriever.documents, retriever.vector_index = chunks, documents, archive
-    retriever.bm25 = text_search.RetrievalBM25.from_chunks(chunks)
+    retriever.terminology = terminology
+    retriever.bm25 = bm25.RetrievalBM25.from_chunks(chunks, terminology)
     retriever.graph = retriever._build_graph()
     # No ASGI lifespan or Qdrant client is started by the isolated runner.
+    current_retriever.value = retriever
     def ask_case(case):
-        request = Request({"type": "http", "app": SimpleNamespace(state=SimpleNamespace(retriever=retriever))})
-        return main.ask(main.Question(question=case["query"], language="az"), request)
+        return question_routes.ask(schemas.Question(question=case["query"], language="az"), None)
     retry_policy = {"statuses": sorted(set(args.retry_status or [429])), "retry_connect": args.retry_connect,
                     "max_retries": args.max_retries, "base_delay_seconds": args.retry_base_delay,
                     "max_delay_seconds": args.retry_max_delay, "max_wait_seconds": args.retry_wait_budget}

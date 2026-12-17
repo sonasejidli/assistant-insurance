@@ -9,7 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from xml.etree import ElementTree
 
-from App import source_authority as layer
+from App.modules.rag.domain.legal import source_authority
+from App.modules.rag.infrastructure.config import catalogs
 from evaluation.gold_framework import HERE, digest, read
 
 
@@ -50,8 +51,9 @@ def select(corpus, fixture):
 
 def pipeline(fixture, docs, hits):
     """Exercise the actual ask, evidence assembly, packing, binding and judge handoff."""
-    from starlette.requests import Request
-    from App import legal_answers, main, system
+    from evaluation.application import ask_use_case, current_retriever, legal_answers, options, query_planner, question_routes
+    from App.modules.rag.infrastructure.llm import openrouter
+    from App.modules.rag.presentation import schemas
 
     draft = json.dumps({"evidence_status": "sufficient", "claims": [
         {"text": fixture["claim"], "source_ids": [fixture["marker"]]}
@@ -77,23 +79,21 @@ def pipeline(fixture, docs, hits):
             ranked_handoffs.append([hit["metadata"]["chunk_id"] for hit in hits])
             return hits, 1.0
 
-        request = Request({"type": "http", "app": SimpleNamespace(state=SimpleNamespace(
-            retriever=SimpleNamespace(documents=docs, search=search)
-        ))})
         with (
+            patch.object(current_retriever, "value", SimpleNamespace(documents=docs, search=search)),
             patch.dict("os.environ", {"LEGAL_SOURCE_AUTHORITY": "1" if enabled else "0"}),
-            patch.object(main, "STRUCTURED_ANSWERS", True),
-            patch.object(main, "LEGAL_MULTIPART_COVERAGE", False),
-            patch.object(main, "query_experiments", return_value={"provision": False}),
-            patch.object(main, "generate_legal_answer", generate),
-            patch.object(legal_answers, "API_KEY", "offline-fixture"),
-            patch.object(legal_answers, "LLM_MODEL", "offline-fixture"),
-            patch.object(system, "LLM_CONTEXT_WINDOW", 16384),
-            patch.object(system, "LLM_MAX_OUTPUT_TOKENS", 1536),
+            patch.object(options, "structured_answers", True),
+            patch.object(options, "legal_multipart_coverage", False),
+            patch.object(query_planner, "query_experiments", return_value={"provision": False}),
+            patch.object(ask_use_case, "generate_legal_answer", generate),
+            patch.object(openrouter, "API_KEY", "offline-fixture"),
+            patch.object(openrouter, "LLM_MODEL", "offline-fixture"),
+            patch.object(options, "context_window", 16384),
+            patch.object(options, "max_output_tokens", 1536),
             patch.object(legal_answers, "invoke", invoke),
             patch.object(legal_answers, "judge_claims", judge),
         ):
-            response = main.ask(main.Question(question=fixture["question"], language="az"), request)
+            response = question_routes.ask(schemas.Question(question=fixture["question"], language="az"), None)
         outcomes["enabled" if enabled else "disabled"] = {
             "ranking": ranked_handoffs[0],
             "packed": {item["id"]: item for item in prompt_items},
@@ -107,19 +107,19 @@ def pipeline(fixture, docs, hits):
 
 
 def annotation(fixture, docs, hits, catalog):
-    timeline = layer.case_timeline(**fixture.get("timeline", {}))
+    timeline = source_authority.case_timeline(**fixture.get("timeline", {}))
     for index, override in fixture.get("metadata_overrides", {}).items():
         hits[int(index)]["metadata"].update(override)
     for index, override in fixture.get("provision_overrides", {}).items():
         hit = hits[int(index)]
         catalog["provisions"][hit["metadata"]["chunk_id"]] = {
-            "anchors": [], "text_sha256": layer.text_digest(hit["text"]), **override,
+            "anchors": [], "text_sha256": source_authority.text_digest(hit["text"]), **override,
         }
     for index, override in fixture.get("document_overrides", {}).items():
         docid = hits[int(index)]["metadata"]["document_id"]
         catalog["documents"].setdefault(docid, {}).update(override)
     items = [{"source_url": f"/fixture/{h['metadata']['chunk_id']}", "original_text": h["text"]} for h in hits]
-    actual = layer.annotate(hits, items, docs, timeline, catalog)
+    actual = source_authority.annotate(hits, items, docs, timeline, catalog)
     actual["conflict_statuses"] = [record["status"] for record in actual["conflicts"]]
     actual["potential_conflicts"] = sum(record["status"] == "potential_conflict" for record in actual["conflicts"])
     return actual
@@ -154,7 +154,7 @@ def invariant(fixture, docs, hits, catalog):
         pass
     else:
         raise ValueError(f"Unknown metamorphic transform {changed}")
-    with patch.object(layer, "date", clock):
+    with patch.object(source_authority, "date", clock):
         after = annotation(args, docs, hits, deepcopy(catalog))
     prior = {r["reference"]["passage_id"]: r for r in before["sources"]}
     current = {r["reference"]["passage_id"]: r for r in after["sources"]}
@@ -178,7 +178,7 @@ def evaluate(root, snapshot=None):
     if digest(corpus) != spec["source_sha256"]:
         raise ValueError("Source fixture failed its lock")
     check_snapshot(corpus, snapshot)
-    catalog = layer.load_catalog()
+    catalog = catalogs.source_authority()
     rows = []
     for split in SPLITS:
         suite = read(root / f"{split}.json")

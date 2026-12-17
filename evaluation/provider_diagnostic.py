@@ -13,7 +13,7 @@ from openrouter import OpenRouter
 from openrouter.utils import BackoffStrategy, RetryConfig
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from App.settings import API_KEY, LLM_CONTEXT_WINDOW, LLM_MAX_OUTPUT_TOKENS, LLM_MODEL
+from App.modules.rag.infrastructure.config.settings import API_KEY, LLM_CONTEXT_WINDOW, LLM_MAX_OUTPUT_TOKENS, LLM_MODEL
 
 
 class Probe(BaseModel):
@@ -42,7 +42,7 @@ def safe_metadata(response):
                 and not value.startswith(("sk-", "or-v1-")) and re.fullmatch(pattern, value)):
             headers[name] = value
         elif name == "retry-after" and value:
-            from App.evaluation_capture import retry_after_seconds
+            from App.modules.rag.infrastructure.llm.provider_calls import retry_after_seconds
             seconds = retry_after_seconds(value)
             if seconds is not None:
                 headers["retry-after-seconds"] = seconds

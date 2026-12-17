@@ -5,13 +5,14 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
+from App.modules.rag.domain.legal.scope_verifier import verify_case as verify_v2
+from App.modules.rag.infrastructure.config.catalogs import CONFIG
 from evaluation.benchmark_legal_verifier import CORPUS, check_corpus, run_case, summarize
 from evaluation.gold_framework import HERE, digest, read
 from evaluation.verify_legal_scope import verify_case as verify_v1
-from evaluation.verify_legal_scope_v2 import verify_case as verify_v2
 
 
-POLICY = HERE / "legal_verifier_hardening_policy_v2.json"
+POLICY = CONFIG / "legal-verifier-policy-v2.json"
 EXTENSION = HERE / "legal_verifier_adversarial_v2.json"
 SCOPE_REASONS = {
     "wrong_insurance_type", "beneficiary_scope_violated", "event_outside_contract_period",

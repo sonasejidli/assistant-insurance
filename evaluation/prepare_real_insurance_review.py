@@ -60,16 +60,17 @@ def answer_packet(dataset, results, documents, ids, generate):
         if item["covered"] and not has_required:
             row["status"] = "blocked_by_missing_evidence"
         elif generate:
-            from App import system
+            from evaluation.application import text_answers
+            from App.modules.rag.domain.answers import citations
 
             hits = [by_id[key] for key in assembled]
             start = perf_counter()
             try:
-                answer = system.answer_question(item["query"], hits, language="az", history=trial["history_used"])
+                answer = text_answers.answer_question(item["query"], hits, language="az", history=trial["history_used"])
                 row["answer"] = answer
-                indexes = system.cited_indexes(answer, hits) or []
+                indexes = citations.cited_indexes(answer, hits) or []
                 row["citations"] = [{"source": f"S{i+1}", "parent_passage_id": assembled[i]} for i in indexes]
-                row["status"] = "abstention_candidate" if answer == system.NOT_FOUND else "pending_human_review"
+                row["status"] = "abstention_candidate" if answer == citations.NOT_FOUND else "pending_human_review"
             except Exception as exc:
                 row.update(status="generation_service_error", error_type=type(exc).__name__)
             row["generation_ms"] = (perf_counter() - start) * 1000

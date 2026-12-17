@@ -1,45 +1,21 @@
 """Opt-in, offline gate over frozen evidence and answer-bound legal assessments."""
 
 import argparse
-from hashlib import sha256
 import json
 from pathlib import Path
 import re
 from statistics import mean
 from xml.etree import ElementTree
 
-from App.azerbaijani import normalize_az
+from App.modules.rag.domain.language.azerbaijani import normalize_az
+from App.modules.rag.domain.legal.scope_verifier import MARKER, answer_hash, normalize_xml_text, source_registry
 from evaluation.evaluate_latest_seven import validate
 from evaluation.gold_framework import HERE, digest, read
 from evaluation.rag_run import DRAFT
 
 
-MARKER = re.compile(r"\[(S[1-9]\d*)\]")
 SUPPORT = {"complete", "partial", "contradictory", "absent"}
 PROPOSAL = HERE / "legal_scope_proposed_v2.json"
-
-
-def answer_hash(text):
-    return sha256(text.encode("utf-8")).hexdigest()
-
-
-def source_registry(documents):
-    registry = {}
-    for document in documents:
-        snapshot_version = digest([(item["metadata"]["chunk_id"], item["text"]) for item in document["chunks"]])
-        for item in document["chunks"]:
-            meta = item["metadata"]
-            pid = meta["chunk_id"]
-            if pid in registry:
-                raise ValueError(f"Duplicate indexed passage {pid}")
-            registry[pid] = {
-                "passage_id": pid, "document_id": meta["document_id"], "document_name": document["doc"],
-                "law_name": meta["law_name"], "article": meta.get("article"), "clause": meta.get("clause"),
-                "page": meta["page_number"], "version_id": meta.get("version_id") or document["metadata"].get("version_id"),
-                "snapshot_document_sha256": snapshot_version, "text": item["text"],
-                "original_text": meta.get("original_text"),
-            }
-    return registry
 
 
 def citation(marker, row, attempt, packed, registry):
@@ -64,10 +40,6 @@ def citation(marker, row, attempt, packed, registry):
             "version_status": ("recorded_version_matched" if version else "frozen_snapshot_only") if valid else None,
             "reason": None if valid else "Packed passage, document or version differs from snapshot",
             "source": {key: value for key, value in source.items() if key not in {"text", "original_text"}}}
-
-
-def normalize_xml_text(value):
-    return (value or "").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def scope_result(text, sources, assessment):

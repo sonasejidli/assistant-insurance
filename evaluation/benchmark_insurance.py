@@ -17,9 +17,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import torch
 
-from App import text_search, vector_store
-from App.azerbaijani import surface_tokens
-from App.settings import BM25_B, BM25_K1, EMBED_MODEL, RERANK_MODEL, RetrievalSettings
+from App.modules.rag.application.options import RetrievalSettings
+from App.modules.rag.domain.language import lexical
+from App.modules.rag.domain.language.azerbaijani import surface_tokens
+from App.modules.rag.domain.legal import documents
+from App.modules.rag.infrastructure.config import catalogs
+from App.modules.rag.infrastructure.config.settings import BM25_B, BM25_K1, EMBED_MODEL, RERANK_MODEL
+from App.modules.rag.infrastructure.retrieval import bm25, qdrant_index, reranker, text_retriever
 
 HERE = Path(__file__).resolve().parent
 CONFIGS = {
@@ -55,12 +59,12 @@ def base_tokens(text, metadata):
 
 
 def normalized_tokens(text, metadata):
-    surface, exact = text_search.exact_value_tokens(text, metadata)
+    surface, exact = lexical.exact_value_tokens(text, metadata)
     return [*surface_tokens(surface), *exact]
 
 
 def lemma_tokens(text, metadata):
-    return text_search.lexical_tokens(text, set(), metadata=metadata)
+    return lexical.lexical_tokens(text, set(), metadata=metadata)
 
 
 def lexical_order(index, tokens, limit):
@@ -89,30 +93,31 @@ def metrics(order, relevant):
 
 
 def run(chunks, cases, args):
-    texts = [text_search.searchable_text(chunk) for chunk in chunks]
+    texts = [documents.searchable_text(chunk) for chunk in chunks]
     tokenizers = {"A": base_tokens, "B": normalized_tokens, "C": lemma_tokens}
-    indexes = {key: text_search.RetrievalBM25(
+    indexes = {key: bm25.RetrievalBM25(
         [tokens(text, chunk.get("metadata")) or [""] for text, chunk in zip(texts, chunks)],
         k1=BM25_K1, b=BM25_B,
     ) for key, tokens in tokenizers.items()}
+    terminology = catalogs.terminology()
     settings = RetrievalSettings(bm25_top_k=args.depth, vector_top_k=args.depth)
     # Always isolate benchmark vectors from application collections and credentials.
-    with patch.object(text_search, "load_chunks", return_value=chunks), patch.multiple(
-        vector_store, QDRANT_PATH="", QDRANT_URL=""
+    with patch.object(text_retriever, "load_chunks", return_value=chunks), patch.multiple(
+        qdrant_index, APP_ENV="development", QDRANT_MODE="memory", QDRANT_PATH="", QDRANT_URL=""
     ):
-        retriever = text_search.TextRetriever(settings)
+        retriever = text_retriever.TextRetriever(settings, terminology=terminology)
     try:
         all_indexes = list(range(len(chunks)))
 
         def dense(question):
-            vector = text_search.embed([question], kind="query")[0].tolist()
+            vector = text_retriever.embed([question], kind="query")[0].tolist()
             return [i for i, _ in retriever.vector_index.search(
                 vector, all_indexes, args.depth, score_threshold=settings.similarity_threshold,
             )]
 
         dense(cases[0]["query"])
         warm = retriever._fuse({"lexical_rank": [0, 1], "vector_rank": []})["candidates"]
-        text_search.rank_with_cross_encoder(cases[0]["query"], warm)
+        reranker.rank_with_cross_encoder(cases[0]["query"], warm)
         results = []
         for count, case in enumerate(cases, 1):
             question = case["query"]
@@ -120,18 +125,18 @@ def run(chunks, cases, args):
             times = {}
             for key, tokens in tokenizers.items():
                 orders[key], times[key] = measure(lambda: lexical_order(indexes[key], tokens(question, None), args.depth))
-            lexical, times["D"] = measure(lambda: lexical_order(
-                retriever.bm25, text_search.lexical_query(question)[0], args.depth,
+            lexical_ranks, times["D"] = measure(lambda: lexical_order(
+                retriever.bm25, lexical.lexical_query(question, terminology)[0], args.depth,
             ))
             vector, times["E"] = measure(lambda: dense(question))
-            orders["D"], orders["E"] = lexical, vector
+            orders["D"], orders["E"] = lexical_ranks, vector
             orders["F"], merge_ms = measure(lambda: list(dict.fromkeys(
-                i for pair in zip_longest(lexical, vector) for i in pair if i is not None
+                i for pair in zip_longest(lexical_ranks, vector) for i in pair if i is not None
             )))
             candidates, fusion_ms = measure(lambda: retriever._fuse(
-                {"lexical_rank": lexical, "vector_rank": vector}
+                {"lexical_rank": lexical_ranks, "vector_rank": vector}
             )["candidates"])
-            reranked, rerank_ms = measure(lambda: text_search.rank_with_cross_encoder(
+            reranked, rerank_ms = measure(lambda: reranker.rank_with_cross_encoder(
                 question, candidates[:args.rerank_depth]
             ))
             orders["G"] = [doc.metadata["index"] for doc in (*reranked, *candidates[args.rerank_depth:])]
@@ -183,7 +188,7 @@ def report(cases, chunks, expected, results, args):
 
     salary = next(case for case in cases if case["id"] == expected["case"])
     scored = next(row for row in results if row["id"] == expected["case"])["scores"]
-    concepts, alternatives = text_search.TERMINOLOGY.expand(salary["query"])
+    concepts, alternatives = catalogs.terminology().expand(salary["query"])
     lines.extend([
         "", f"## Salary threshold case ({salary['id']})", "", f"> {salary['query']}", "",
         expected["interpretation"], "",

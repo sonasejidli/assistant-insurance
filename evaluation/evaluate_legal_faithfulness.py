@@ -4,8 +4,10 @@ import argparse
 import json
 from pathlib import Path
 
-from App.legal_answers import Claim, claim_is_bound, judge_claims
-from App.text_search import load_chunks
+from App.modules.rag.application.services.structured_answers import Claim
+from App.modules.rag.domain.answers.claims import claim_is_bound
+from App.modules.rag.infrastructure.persistence.corpus import load_chunks
+from evaluation.application import legal_answers
 
 
 def main():
@@ -40,7 +42,7 @@ def main():
         semantic = error = None
         if bound:
             try:
-                semantic, = judge_claims([claim], evidence)
+                semantic, = legal_answers.judge_claims([claim], evidence)
             except Exception as exc:
                 error = type(exc).__name__
         results.append({"id": row["id"], "expected_supported": row["supported"], "deterministic_pass": bound,

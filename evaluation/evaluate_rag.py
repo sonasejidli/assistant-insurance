@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from App import text_search
+from App.modules.rag.infrastructure.config import catalogs
+from App.modules.rag.infrastructure.retrieval import text_retriever
 
 
 def main():
@@ -30,8 +31,8 @@ def main():
         if not relevant or not relevant <= indexed_docs:
             parser.error(f"{case['question']!r} must label at least one document from the fixture")
     sys.stdout.reconfigure(errors="backslashreplace")
-    with patch.object(text_search, "load_chunks", return_value=fixture["chunks"]):
-        retriever = text_search.TextRetriever()
+    with patch.object(text_retriever, "load_chunks", return_value=fixture["chunks"]):
+        retriever = text_retriever.TextRetriever(terminology=catalogs.terminology())
     recalls = []
     reciprocal_ranks = []
     for case in fixture["cases"]:

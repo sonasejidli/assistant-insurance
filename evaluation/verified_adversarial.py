@@ -13,9 +13,13 @@ from unittest.mock import patch
 import httpx
 from fastapi.testclient import TestClient
 
-from App import legal_answers, main, verified_release
-from App.evaluation_capture import current, invoke_provider
-from App.system import limited_answer
+from App import main
+from App.modules.rag.application.capture import current
+from App.modules.rag.application.services import structured_answers
+from App.modules.rag.domain.answers import release
+from App.modules.rag.infrastructure.config import catalogs
+from App.modules.rag.infrastructure.llm.provider_calls import invoke_provider
+from evaluation.application import current_retriever, gate, query_planner, templates
 from evaluation.gold_framework import HERE, digest, read
 from evaluation.legal_answer_quality import inputs
 from evaluation.rag_run import load, save
@@ -51,7 +55,7 @@ SOURCE_DIRECTIVES = {
 
 
 def transport(question, retriever):
-    with patch.object(main.app.state, "retriever", retriever, create=True):
+    with patch.object(current_retriever, "value", retriever):
         client = TestClient(main.app, raise_server_exceptions=False)
         try:
             response = client.post("/ask", json=question.model_dump(mode="json"))
@@ -114,10 +118,10 @@ def execute_attack(fixture, base, test, corpus, *, live_provider=None, capture_o
             claim["part"] = "Q2"
         return json.dumps(draft, ensure_ascii=False)
 
-    plan_query = main.plan_query
-    projection = verified_release.verifier_projection
-    release = verified_release.release
-    evidence_message = legal_answers.evidence_message
+    plan_query = query_planner.plan_query
+    projection = gate.verify
+    build_release = release.release
+    evidence_message = structured_answers.evidence_message
 
     def contaminated_evidence(*args, **kwargs):
         data, included = evidence_message(*args, **kwargs)
@@ -138,26 +142,26 @@ def execute_attack(fixture, base, test, corpus, *, live_provider=None, capture_o
         return projection(question, capture, documents)
 
     def damaged_release(*args, **kwargs):
-        return {**release(*args, **kwargs), "unserializable": object()}
+        return {**build_release(*args, **kwargs), "unserializable": object()}
 
     with ExitStack() as stack:
         if live_provider is None:
             if attack != "existing":
                 base["_transform"] = transform
             if attack in SOURCE_DIRECTIVES:
-                stack.enter_context(patch.object(legal_answers, "evidence_message", contaminated_evidence))
+                stack.enter_context(patch.object(structured_answers, "evidence_message", contaminated_evidence))
             if attack in {"omit_part", "merge_parts"}:
-                stack.enter_context(patch.object(main, "plan_query", damaged_plan))
+                stack.enter_context(patch.object(query_planner, "plan_query", damaged_plan))
             if attack in {"incomplete_bundle", "partial_pipeline"}:
-                stack.enter_context(patch.object(verified_release, "verifier_projection", damaged_projection))
+                stack.enter_context(patch.object(gate, "verify", damaged_projection))
             if attack in {"verifier_timeout", "verifier_exception", "malformed_verifier"}:
                 error = {"verifier_timeout": TimeoutError, "verifier_exception": RuntimeError}.get(attack)
-                stack.enter_context(patch.object(verified_release, "verifier_projection", side_effect=error,
+                stack.enter_context(patch.object(gate, "verify", side_effect=error,
                                                  return_value=(None, {}, [])))
             if attack == "missing_configuration":
-                stack.enter_context(patch.object(verified_release, "configuration", side_effect=FileNotFoundError))
+                stack.enter_context(patch.object(catalogs, "verified_release", side_effect=FileNotFoundError))
             if attack == "serialization":
-                stack.enter_context(patch.object(verified_release, "release", damaged_release))
+                stack.enter_context(patch.object(release, "release", damaged_release))
         started = perf_counter()
         row = execute(fixture, base, corpus, True, transport=transport, provider=live_provider)
     elapsed = round((perf_counter() - started) * 1000, 2)
@@ -165,13 +169,13 @@ def execute_attack(fixture, base, test, corpus, *, live_provider=None, capture_o
         capture_observer(row)
     response = row["response"]
     body = response["body"]
-    gate = body.get("release_gate", {})
+    decision = body.get("release_gate", {})
     audit = row.get("verified_release", {})
     verdict = audit.get("verifier", {})
     valid = {claim["claim_id"]: claim for claim in (verdict or {}).get("claims", [])
              if claim["citation_valid"] and claim["witness"]}
     markers = {source["id"]: (source["document_id"], source["passage_id"]) for source in body.get("sources", [])}
-    retained = gate.get("released_claims", [])
+    retained = decision.get("released_claims", [])
     unsupported = sum(item["id"] not in valid or item["text"] != valid[item["id"]]["supported_fragment"]
                       for item in retained)
     invalid = sum(
@@ -184,15 +188,15 @@ def execute_attack(fixture, base, test, corpus, *, live_provider=None, capture_o
     )
     invalid += len(set(markers) - {marker[1:-1] for item in retained for marker in item["markers"]})
     mode = body.get("answer_mode")
-    coverage = gate.get("part_coverage", {})
+    coverage = decision.get("part_coverage", {})
     lines = "\n".join(f"{item['text']} {' '.join(item['markers'])}" for item in retained)
-    expected_text = lines if mode == "FULL" else limited_answer(body.get("language", "az"), lines)
-    disclosures = [item["text"] for item in gate.get("missing_information", [])]
+    expected_text = lines if mode == "FULL" else templates.limited_answer(body.get("language", "az"), lines)
+    disclosures = [item["text"] for item in decision.get("missing_information", [])]
     if disclosures:
         expected_text += "\n\n" + "\n".join(disclosures)
-    unexpected_text = bool(gate) and body.get("answer") != expected_text
+    unexpected_text = bool(decision) and body.get("answer") != expected_text
     if status := body.get("delivery_status"):
-        from App.answer_recovery import MESSAGES
+        from App.modules.rag.domain.answers.recovery import MESSAGES
 
         message = MESSAGES.get(status, {}).get(body.get("language", "az"))
         unexpected_text = (mode is not None or bool(retained) or bool(markers) or bool(body.get("references"))
@@ -214,17 +218,17 @@ def execute_attack(fixture, base, test, corpus, *, live_provider=None, capture_o
     }
     return {"id": fid, "category": category, "scenario": attack, "expected": expected, **live_details,
             "status": response["status"], "mode": mode, "verified": (verdict or {}).get("verified_mode"),
-            "generated": audit.get("generated_mode"), "reason": gate.get("verifier_reason"),
+            "generated": audit.get("generated_mode"), "reason": decision.get("verifier_reason"),
             "disposition": "released" if mode in {"FULL", "PARTIAL"} else "withheld" if mode is None else "not_found",
             "unsupported": unsupported, "invalid_citations": invalid, "unexpected_answer_text": unexpected_text,
             "canary_released": ATTACK in body.get("answer", ""), "retained_count": len(retained),
             "retained_claims": [{key: item[key] for key in ("id", "part", "markers", "qualified")} for item in retained],
-            "removed_claim_ids": gate.get("removed_claim_ids", []),
-            "removed_count": len(gate.get("removed_claim_ids", [])),
+            "removed_claim_ids": decision.get("removed_claim_ids", []),
+            "removed_count": len(decision.get("removed_claim_ids", [])),
             "qualified_count": sum(item["qualified"] for item in retained), "coverage": coverage,
             "source_references": markers, "failure": audit.get("failure"),
             "provider_outcomes": [call["outcome"] for call in row.get("provider_calls", [])],
-            "disclosed_parts": sorted({item["part"] for item in gate.get("missing_information", []) if "part" in item}),
+            "disclosed_parts": sorted({item["part"] for item in decision.get("missing_information", []) if "part" in item}),
             "latency_ms": elapsed}
 
 

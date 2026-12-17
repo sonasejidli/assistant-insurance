@@ -5,7 +5,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-from App import source_authority as layer
+from App.modules.rag.infrastructure.config import catalogs
 from evaluation import benchmark_source_authority as v1
 from evaluation.gold_framework import HERE, digest, read
 
@@ -20,7 +20,7 @@ def evaluate(snapshot=None):
     if suite["schema_version"] != 2 or suite["base_expected_sha256"] != digest(expected):
         raise ValueError("V2 requires the original locked v1 expectations")
     original = v1.evaluate(v1.ROOT, snapshot)
-    catalog = layer.load_catalog()
+    catalog = catalogs.source_authority()
     replacements = suite["revisions"]
     if not replacements.keys() <= {row["id"] for row in original["rows"]}:
         raise ValueError("Unknown v1 fixture in v2 revisions")

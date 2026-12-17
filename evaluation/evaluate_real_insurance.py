@@ -14,9 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from evaluation.benchmark_insurance import dcg
 from evaluation.build_real_insurance_dataset import digest
-from App import embedding, system, text_search
-from App.query_resolution import resolve_query
-from App.settings import RetrievalSettings
+from App.modules.rag.application.options import RetrievalSettings
+from App.modules.rag.application.services import evidence, evidence_message, free_text_answers
+from App.modules.rag.domain.language import lexical
+from App.modules.rag.domain.legal import documents
+from App.modules.rag.domain.query.resolution import resolve_query
+from App.modules.rag.infrastructure.config import catalogs
+from App.modules.rag.infrastructure.retrieval import bm25, embeddings, reranker, text_retriever
 
 
 HERE = Path(__file__).resolve().parent
@@ -112,7 +116,7 @@ def read_archives(path, chunks, dimensions, repository):
                 raise ValueError(f"Archive mismatch at parent {parent}")
             state[1].append(row["vector"])
             state[2].append(parent)
-            state[3].append(payload.get("embedding_text") or text_search.searchable_text(chunks[parent]))
+            state[3].append(payload.get("embedding_text") or documents.searchable_text(chunks[parent]))
     if state:
         archives.append(FrozenIndex(*state))
     if len(archives) != 2 or any(len(set(a.parents)) != len(chunks) for a in archives):
@@ -125,11 +129,11 @@ def verify_archives(archives):
     results = {}
     for archive in archives:
         sample = [i for i in (0, len(archive.inputs) // 3, 2 * len(archive.inputs) // 3, len(archive.inputs) - 1)
-                  if embedding.token_counts(embedding.get_model(), [embedding.model_input(archive.inputs[i], "passage")])[0]
-                  <= embedding.input_limit(embedding.get_model())]
+                  if embeddings.token_counts(embeddings.get_model(), [embeddings.model_input(archive.inputs[i], "passage")])[0]
+                  <= embeddings.input_limit(embeddings.get_model())]
         if len(sample) < 2:
             raise ValueError("Insufficient compatibility probes")
-        vectors = embedding.embed([archive.inputs[i] for i in sample])
+        vectors = embeddings.embed([archive.inputs[i] for i in sample])
         similarities = np.sum(vectors * archive.vectors[sample], axis=1)
         if min(similarities) < 0.9999:
             raise ValueError(f"Archive encoder probe failed for {archive.name}")
@@ -173,19 +177,20 @@ def diagnosis(case, standalone, ranks, assembled):
 
 def run_case(retriever, case, before, rerank):
     start = perf_counter()
+    terminology = retriever.terminology
     original, history = case["query"], case["history"]
     if before:
         standalone = f"{history[-1]} {original}" if history and original.lower().startswith("bəs ") else original
         context = history[-1:] if standalone != original else []
     else:
-        query = resolve_query(original, history)
+        query = resolve_query(original, history, terminology)
         standalone, context = query.standalone, list(query.context)
     orders = {stage: [] for stage in STAGES if stage != "reranked" or rerank}
     state = None
     if standalone:
         state = {"question": standalone, "original_question": original, "k": 5}
         # Isolate the four semantic ranking stages from the exact article shortcut.
-        tokens, alternatives = text_search.lexical_query(standalone)
+        tokens, alternatives = lexical.lexical_query(standalone, terminology)
         state.update(eligible=list(range(len(retriever.chunks))), query_tokens=tokens, alternative_concepts=alternatives)
         state.update(retriever._bm25(state))
         state.update(retriever._vector_search(state))
@@ -198,21 +203,21 @@ def run_case(retriever, case, before, rerank):
 
     def record_reranker(question, documents):
         if len(documents) > 1:
-            pairs.extend((question, text_search.reranker_passage(doc)) for doc in documents)
-        return text_search.rank_with_cross_encoder(question, documents)
+            pairs.extend((question, reranker.reranker_passage(doc)) for doc in documents)
+        return reranker.rank_with_cross_encoder(question, documents)
 
     if rerank and state is not None:
         state["rerank_query"] = original if before else standalone
         start = perf_counter()
-        with patch.object(text_search, "rerank_documents", side_effect=record_reranker):
+        with patch.object(text_retriever, "rerank_documents", side_effect=record_reranker):
             state.update(retriever._rerank(state))
         rerank_ms = (perf_counter() - start) * 1000
         orders["reranked"] = [doc.metadata["index"] for doc in state["candidates"]]
     assembled, selected_count = [], 0
     if state is not None:
-        hits = system.surrounding_evidence(retriever._select_context(state)["hits"], retriever.documents)
+        hits = evidence.surrounding_evidence(retriever._select_context(state)["hits"], retriever.documents)
         selected_count = len(hits)
-        _, included = system.evidence_message(original, system.answer_instructions("az", "question"), hits, context)
+        _, included = evidence_message.evidence_message(original, free_text_answers.answer_instructions("az", "question"), hits, context)
         assembled = [chunk_id(hits[i]) for i in sorted(included)]
     return orders, assembled, standalone, context, selected_count, retrieval_ms, rerank_ms, pairs
 
@@ -242,19 +247,20 @@ def main():
     chunks = [chunk for doc in documents for chunk in doc["chunks"]]
     validate_dataset(dataset, chunks)
     start = perf_counter()
-    config = embedding.embedding_configuration()
+    config = embeddings.embedding_configuration()
     model_load_ms = (perf_counter() - start) * 1000
     start = perf_counter()
     archives = read_archives(args.vectors, chunks, config["dimensions"], config["model_repository"])
     index_load_ms = (perf_counter() - start) * 1000
     probes = verify_archives(archives)
     start = perf_counter()
-    encoder = text_search.get_reranker()
+    encoder = reranker.get_reranker()
     reranker_load_ms = (perf_counter() - start) * 1000
-    retriever = object.__new__(text_search.TextRetriever)
+    retriever = object.__new__(text_retriever.TextRetriever)
     retriever.settings = RetrievalSettings(rerank_top_k=args.rerank_depth)
     retriever.chunks, retriever.documents = chunks, documents
-    retriever.bm25 = text_search.RetrievalBM25.from_chunks(chunks)
+    retriever.terminology = catalogs.terminology()
+    retriever.bm25 = bm25.RetrievalBM25.from_chunks(chunks, retriever.terminology)
     rerank_ids = set(args.rerank_ids or [row["id"] for row in dataset["queries"]])
     if not rerank_ids <= {row["id"] for row in dataset["queries"]}:
         parser.error("Unknown rerank query ID")
@@ -289,8 +295,8 @@ def main():
                 "metrics": {stage: quality(ranked, grades) for stage, ranked in ranks.items()},
                 "assembled_parent_ids": assembled, "context_candidates": count, "timings": timings,
                 "candidate_counts": {stage: len(order) for stage, order in orders.items()},
-                "query_tokens": (embedding.token_counts(embedding.get_model(),
-                                                        [embedding.model_input(standalone, "query")])[0] if standalone else 0),
+                "query_tokens": (embeddings.token_counts(embeddings.get_model(),
+                                                        [embeddings.model_input(standalone, "query")])[0] if standalone else 0),
                 "reranker_input_tokens": pair_counts, "failure": failure, "failure_evidence": reason,
             }
         rows.append(results)

@@ -8,8 +8,10 @@ from statistics import mean
 
 import torch
 
-from App import legal_documents, legal_evidence, query_plan, text_search
-from App.query_resolution import resolve_query
+from App.modules.rag.application.services import evidence
+from App.modules.rag.domain.legal.documents import link_references
+from App.modules.rag.domain.query.resolution import resolve_query
+from evaluation.application import query_planner, terminology
 from evaluation.evaluate_bge_reranking import shortlist
 from evaluation.evaluate_platform import RankingRetriever, diagnostic_cases, read, write
 from evaluation.evaluate_query_planning import ArchivedRetriever
@@ -33,7 +35,7 @@ def run_cases(retriever, documents, cases):
         report = {"id": case["id"], "requirements": case["part_parents"], "variants": {}}
         for enabled in (False, True):
             retriever.multipart_coverage = enabled
-            plan = query_plan.plan_query(resolve_query(case["query"], []), "az", forced=True, provision=True)
+            plan = query_planner.plan_query(resolve_query(case["query"], [], terminology), "az", forced=True, provision=True)
             expected = {f"Q{i}": set(ids) for i, ids in enumerate(case["part_parents"], 1)}
             parts = {part.id: part.question for part in plan.parts}
             trace = defaultdict(dict)
@@ -51,9 +53,9 @@ def run_cases(retriever, documents, cases):
                 for name, order in stages.items():
                     positions = {chunk_id(retriever.chunks[index]): rank for rank, index in enumerate(order, 1)}
                     trace[part.id][name] = {key: positions.get(key) for key in sorted(expected.get(part.id, ()))}
-            hits, _, associations, _ = query_plan.retrieve_plan(retriever, plan, k=10, filters={},
+            hits, _, associations, _ = query_planner.retrieve_plan(retriever, plan, k=10, filters={},
                                                                 decompose_parts=True, routing=True, provision=True)
-            packed = legal_evidence.assemble_evidence(case["query"], hits, documents, associations=associations,
+            packed = evidence.assemble_evidence(case["query"], hits, documents, associations=associations,
                 part_ids=parts.keys(), part_questions=parts, critical_groups=True, multipart_coverage=enabled)
             relevant = set().union(*expected.values())
             final = packed.items[:10]
@@ -73,7 +75,7 @@ def run_cases(retriever, documents, cases):
 
 
 def main():
-    from App.document_processing import load_documents
+    from App.modules.rag.infrastructure.persistence.corpus import load_documents
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--bge", action="store_true")
@@ -87,7 +89,7 @@ def main():
     staged_chunks = [hit for doc in staged for hit in doc["chunks"]]
     index = build_index(base, staged_chunks)
     documents += staged
-    legal_documents.link_references(documents)
+    link_references(documents)
     retriever_type = ArchivedRetriever if args.bge else RankingRetriever
     retriever = retriever_type([*base, *staged_chunks], index, args.bge)
     retriever.provision_retrieval = True
