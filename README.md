@@ -286,6 +286,8 @@ supervisor -> claims -> policy -> legal -> risk -> recommendation -> human revie
 - Submitters do not see risk signals, the recommendation or the expert's comment. Reviewers cannot decide on their own claims.
 - A decision is only recorded here. Nothing is paid or sent.
 
+The frontend has screens for this at `/claims`, in Azerbaijani: submit a claim, follow your own claims, and, for reviewers, check the findings and decide. The landing page links to them only when the module is on. Documents are pasted as text, because there is no file upload. `GET /auth/session` tells the frontend whether the account is a reviewer, and the backend checks that right again on every request.
+
 Let a registered account review claims, or take the right away:
 
 ```sh
@@ -416,7 +418,7 @@ App/
     users/           Accounts and sessions
     rag/             Questions, search, documents and the vector index
     agents/          Claim analysis by agents with approval by an expert
-  shared/            Errors and environment loading used by every module
+  shared/            Errors and environment loading used by every module, no business logic
   config/            Terminology, reply templates and release policy (JSON)
   static/            Built-in web page
 frontend/            React interface
@@ -437,7 +439,7 @@ infrastructure/      Adapters for storage, models and settings
 presentation/        FastAPI routes and request schemas
 ```
 
-Dependencies point inward: presentation and infrastructure use application and domain, application uses domain, and domain uses neither. Modules never import each other. If one needs something from another, `bootstrap.py` passes it in. That is how `agents` gets the legal search of `rag` and the signed-in account of `users`. `rag/prepare_index.py` is the second public file of `rag`.
+Dependencies point inward: presentation and infrastructure use application and domain, application uses domain, and domain uses neither. Modules never import each other. Every module may import `shared`, so `tests/test_architecture.py` lists the technical files allowed there and fails on any other. If one module needs something from another, `bootstrap.py` passes it in. That is how `agents` gets the legal search of `rag` and the signed-in account of `users`. `rag/prepare_index.py` is the second public file of `rag`.
 
 To add a module, create its folder, add it to `bootstrap.py` and register it in `PUBLIC` in `tests/test_architecture.py`. To remove one, undo the same three steps and delete its tests. The architecture test fails when an import crosses a module or layer boundary.
 

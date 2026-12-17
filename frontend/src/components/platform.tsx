@@ -1,60 +1,38 @@
-import {
-  useEffect,
-  useState,
-  useRef,
-  type FormEvent,
-  type MouseEvent,
-  type ReactNode,
-} from "react";
-import { BookOpen, Eye, EyeOff, FileCheck2, MessageSquareText, ShieldCheck } from "lucide-react";
+import { useEffect, useState, useRef, type FormEvent } from "react";
+import { BookOpen, Eye, EyeOff, FileCheck2, MessageSquareText } from "lucide-react";
+import { claimsEnabled } from "@/lib/claims-api";
+import { claimsText } from "@/lib/claims-text";
 import { ui } from "@/lib/ui-text";
 
+import { Claims } from "./claims";
 import { LiveWorkspace } from "./live-workspace";
-
-type Navigate = (path: string) => void;
-
-function PageLink({
-  to,
-  navigate,
-  className,
-  children,
-}: {
-  to: string;
-  navigate: Navigate;
-  className?: string;
-  children: ReactNode;
-}) {
-  function follow(event: MouseEvent<HTMLAnchorElement>) {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
-      return;
-    event.preventDefault();
-    navigate(to);
-  }
-  return (
-    <a href={to} className={className} onClick={follow}>
-      {children}
-    </a>
-  );
-}
-
-function Brand({ navigate }: { navigate: Navigate }) {
-  return (
-    <PageLink to="/" navigate={navigate} className="brand">
-      <ShieldCheck aria-hidden="true" size={24} /> {ui.brand}
-    </PageLink>
-  );
-}
+import { Brand, PageLink, type Navigate } from "./page-link";
 
 const featureIcons = [MessageSquareText, FileCheck2, BookOpen];
 
 function Landing({ navigate }: { navigate: Navigate }) {
+  const [claims, setClaims] = useState(false);
+  useEffect(() => {
+    let current = true;
+    void claimsEnabled().then((enabled) => current && setClaims(enabled));
+    return () => {
+      current = false;
+    };
+  }, []);
   return (
     <div className="platform landing">
       <header className="site-header">
         <Brand navigate={navigate} />
-        <PageLink to="/signin" navigate={navigate} className="text-link">
-          {ui.account.login}
-        </PageLink>
+        <nav>
+          {claims && (
+            <PageLink to="/claims" navigate={navigate} className="text-link">
+              {claimsText.nav}
+            </PageLink>
+          )}
+          <PageLink to="/signin" navigate={navigate} className="text-link">
+            {ui.account.login}
+          </PageLink>
+        </nav>
       </header>
       <main>
         <section className="hero">
@@ -90,7 +68,16 @@ function Landing({ navigate }: { navigate: Navigate }) {
 
 type AuthAction = "signin" | "signup" | "reset";
 
-function AuthPage({ navigate, action }: { navigate: Navigate; action: AuthAction }) {
+function AuthPage({
+  navigate,
+  action,
+  next,
+}: {
+  navigate: Navigate;
+  action: AuthAction;
+  next: string | null;
+}) {
+  const query = next ? `?next=${next}` : "";
   const reset = action === "reset";
   const signIn = action === "signin";
   const copy = ui.account;
@@ -132,7 +119,7 @@ function AuthPage({ navigate, action }: { navigate: Navigate; action: AuthAction
         body: JSON.stringify({ email, password }),
       });
       if (response.ok) {
-        navigate("/workspace");
+        navigate(next ?? "/workspace", next !== null);
         return;
       }
       const body = await response.json().catch(() => null);
@@ -226,7 +213,11 @@ function AuthPage({ navigate, action }: { navigate: Navigate; action: AuthAction
         )}
         <p className="auth-switch">
           {reset ? "" : `${signIn ? copy.newHere : copy.haveAccount} `}
-          <PageLink to={signIn ? "/signup" : "/signin"} navigate={navigate} className="text-link">
+          <PageLink
+            to={(signIn ? "/signup" : "/signin") + query}
+            navigate={navigate}
+            className="text-link"
+          >
             {signIn ? copy.register : copy.login}
           </PageLink>
         </p>
@@ -245,19 +236,26 @@ export function Platform() {
     window.addEventListener("popstate", handlePopState);
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
-  const navigate: Navigate = (path) => {
-    window.history.pushState(null, "", path);
+  const navigate: Navigate = (path, replace = false) => {
+    if (replace) window.history.replaceState(null, "", path);
+    else window.history.pushState(null, "", path);
     setLocation(path);
     window.scrollTo(0, 0);
   };
-  const path = location.split("?")[0];
+  const [path = "/", query] = location.split("?");
+  if (path === "/claims" || path.startsWith("/claims/")) {
+    return <Claims path={path} navigate={navigate} />;
+  }
   if (path === "/workspace" || path === "/dashboard") {
     return <LiveWorkspace key={location} onHome={() => navigate("/")} />;
   }
   if (path === "/signin" || path === "/signup" || path === "/forgot-password" || path === "/auth") {
+    // Only claim pages, so a prepared link cannot send anyone to another site after signing in.
+    const next = new URLSearchParams(query).get("next") ?? "";
     return (
       <AuthPage
         key={path}
+        next={/^\/claims(\/[0-9a-z]+)?$/.test(next) ? next : null}
         navigate={navigate}
         action={path === "/signup" ? "signup" : path === "/forgot-password" ? "reset" : "signin"}
       />

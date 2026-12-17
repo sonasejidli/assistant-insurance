@@ -56,9 +56,9 @@ class AccountRoutes:
 
     @translates_errors
     def current_session(self, request: Request, response: Response):
-        email = self.accounts.session_email(request.cookies.get(COOKIE))
+        account = self.accounts.session_account(request.cookies.get(COOKIE))
         response.headers["Cache-Control"] = "no-store"
-        return {"email": email}
+        return {"email": account.email, "reviewer": account.reviewer}
 
     def _signed_in(self, request: Request, response: Response, email: str, token: str):
         response.set_cookie(
