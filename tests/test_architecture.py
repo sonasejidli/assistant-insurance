@@ -24,6 +24,9 @@ LAYERS = {
 }
 # The files other code may import. They connect the layers of their module.
 PUBLIC = {"agents": {"module"}, "users": {"module"}, "rag": {"module", "prepare_index"}}
+# Every module may import App.shared, so business logic there would belong to nobody. Only these technical files are allowed.
+# Code that knows about claims, contracts, laws or accounts goes into the module that owns the subject.
+SHARED = {"application/errors", "infrastructure/environment", "presentation/errors"}
 ENTRY_POINTS = {"main", "bootstrap", "prepare_index", "migrate"}
 # Third-party packages each place may use. Application models validate structured model replies.
 # Infrastructure may use any package except those reserved below.
@@ -123,8 +126,8 @@ def locate(parts):
     """Split a path below App into its owner, its layer or public file, and whether that place is known."""
     if parts[0] == "modules" and len(parts) > 2 and parts[1] in PUBLIC:
         return parts[1], parts[2], parts[2] in LAYERS or parts[2] in PUBLIC[parts[1]]
-    if parts[0] == "shared" and len(parts) > 1:
-        return "shared", parts[1], parts[1] in LAYERS
+    if parts[0] == "shared" and len(parts) > 2:
+        return "shared", parts[1], "/".join(parts[1:3]) in SHARED
     return None, parts[0], parts[0] in ENTRY_POINTS
 
 
@@ -362,6 +365,12 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual({path.name for path in (APP / "modules").iterdir() if path.is_dir() and path.name != "__pycache__"},
                          set(PUBLIC))
 
+    def test_shared_holds_only_the_listed_technical_files(self):
+        self.assertEqual({path.relative_to(APP / "shared").with_suffix("").as_posix() for path in source_files(APP / "shared")}, SHARED)
+        for name in ("domain/claims", "application/premiums", "infrastructure/accounts", "presentation/routes", "rules"):
+            with self.subTest(name=name):
+                self.assertEqual(len(self.check(f"shared/{name}.py", "")), 1)
+
     def test_only_the_storage_adapters_import_the_storage_clients(self):
         for driver, places in DRIVERS.items():
             importers = {path.relative_to(APP).parent.as_posix() for path in source_files(APP)
@@ -416,7 +425,7 @@ class ArchitectureTests(unittest.TestCase):
             "modules/rag/module.py": ["from App.modules.users.module import create_router",
                                       "from App.modules.users.infrastructure import settings",
                                       "import openrouter", "import sqlalchemy"],
-            "shared/infrastructure/a.py": ["from App.modules.users.infrastructure import settings"],
+            "shared/infrastructure/environment.py": ["from App.modules.users.infrastructure import settings"],
             "bootstrap.py": ["from App.modules.users.infrastructure import sqlite_accounts",
                              "from App.modules.rag.application.use_cases.ask_question import AskQuestion",
                              "import sqlalchemy", "import openrouter", "from App.modules.rag import prepare_index",

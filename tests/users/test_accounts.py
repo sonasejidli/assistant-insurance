@@ -51,7 +51,7 @@ class AccountBehaviour:
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json(), {"email": "new@example.com"})
         self.assertIn("HttpOnly", response.headers["set-cookie"])
-        self.assertEqual(self.client.get("/auth/session").json(), {"email": "new@example.com"})
+        self.assertEqual(self.client.get("/auth/session").json(), {"email": "new@example.com", "reviewer": False})
         salt, password_hash = self.credentials("new@example.com")
         self.assertEqual((len(salt), len(password_hash)), (16, 64))
 
@@ -60,7 +60,13 @@ class AccountBehaviour:
         self.assertEqual(self.post("login", " NEW@EXAMPLE.COM ", "wrong password").status_code, 401)
         self.assertEqual(self.post("login", " NEW@EXAMPLE.COM ").status_code, 200)
         self.assertIn(COOKIE, self.client.cookies)
-        self.assertEqual(self.client.get("/auth/session").json(), {"email": "new@example.com"})
+        self.assertEqual(self.client.get("/auth/session").json(), {"email": "new@example.com", "reviewer": False})
+
+    def test_the_session_names_reviewers(self):
+        self.post("register", "expert@example.com")
+        with self.repository.open() as store:
+            store.set_reviewer("expert@example.com", True)
+        self.assertEqual(self.client.get("/auth/session").json(), {"email": "expert@example.com", "reviewer": True})
 
     def test_only_normalized_email_can_conflict(self):
         self.assertEqual(self.post("register", "one@example.com").status_code, 201)
@@ -152,5 +158,5 @@ class PostgresAccountTests(AccountBehaviour, unittest.TestCase):
             self.assertEqual(migrate.import_sqlite(self.url, path), {"accounts": 1, "sessions": 1})
             self.assertEqual(migrate.import_sqlite(self.url, path), {"accounts": 0, "sessions": 0})
         self.client.cookies.set(COOKIE, old.cookies[COOKIE])
-        self.assertEqual(self.client.get("/auth/session").json(), {"email": "old@example.com"})
+        self.assertEqual(self.client.get("/auth/session").json(), {"email": "old@example.com", "reviewer": False})
         self.assertEqual(self.post("login", "old@example.com").status_code, 200)
