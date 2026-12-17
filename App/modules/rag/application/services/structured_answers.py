@@ -17,7 +17,7 @@ from App.modules.rag.domain.answers.claims import (
     CONFLICT, INCOMPLETE, claim_is_bound, supporting_stages, uncovered_group_parts,
 )
 from App.modules.rag.domain.answers.recovery import DeliveryFailure
-from App.modules.rag.domain.answers.templates import limited_answer
+from App.modules.rag.domain.answers.templates import ReplyTemplates
 from App.modules.rag.domain.language.azerbaijani import normalize_az
 from App.modules.rag.domain.legal.evidence import disjoint_periods
 
@@ -75,8 +75,8 @@ def record_draft_failure(reason):
         capture["generation_attempts"][-1]["validation"] = reason
 
 
-def abstention(language, limitation=None, *, delivery_failure=None):
-    return LegalAnswer(answer=limited_answer(language), limitations=[limitation or INCOMPLETE[language]],
+def abstention(language, templates: ReplyTemplates, *, delivery_failure=None):
+    return LegalAnswer(answer=templates.limited_answer(language), limitations=[INCOMPLETE[language]],
                        evidence_status="insufficient", confidence="low", delivery_failure=delivery_failure)
 
 
@@ -92,11 +92,13 @@ def conflicting_answer(language, items):
 
 
 class StructuredAnswers:
-    def __init__(self, model: LanguageModel, draft_model: DraftModel, options: AnswerOptions, report_failure: FailureReporter):
+    def __init__(self, model: LanguageModel, draft_model: DraftModel, options: AnswerOptions, report_failure: FailureReporter,
+                 templates: ReplyTemplates):
         self.model = model
         self.draft_model = draft_model
         self.options = options
         self.report_failure = report_failure
+        self.templates = templates
 
     @stage_timing("legal_model_call")
     def invoke(self, prompt, data, *, tokens):
@@ -163,7 +165,7 @@ class StructuredAnswers:
         if not evidence or not self.model.configured():
             if evidence:
                 record(generation_blocker="provider_not_configured")
-            return NOT_FOUND, abstention(language)
+            return NOT_FOUND, abstention(language, self.templates)
         part_ids = set(subquestions or ())
         required = package.required_part_passages
         instructions = ("Answer in the same language as the user's question. Default to Azerbaijani. "
@@ -195,7 +197,8 @@ class StructuredAnswers:
         if self.options.legal_claim_guards and re.search(r"\b(?:qüvvədə olan|hazırda|cari redaksiya|currently|current law)\b", normalize_az(question)):
             evidence = {key: item for key, item in evidence.items() if item.get("version_is_current") is True}
         if not evidence:
-            return NOT_FOUND, abstention(language)
+            return NOT_FOUND, abstention(language, self.templates)
+        draft = None
         for attempt in range(2):
             draft = None
             output = ""
@@ -218,7 +221,7 @@ class StructuredAnswers:
                 record_draft_failure("incomplete_output")
                 continue
             except DraftRequestFailed as exc:
-                return NOT_FOUND, abstention(language, delivery_failure=exc.delivery_failure)
+                return NOT_FOUND, abstention(language, self.templates, delivery_failure=exc.delivery_failure)
             except ValidationError as exc:
                 record_draft_failure("invalid_schema")
                 event("citation_validation", outcome="invalid_schema",
@@ -227,7 +230,7 @@ class StructuredAnswers:
                 continue
             except Exception as exc:
                 event("provider_error", error_type=type(exc).__name__)
-                return NOT_FOUND, abstention(language, delivery_failure=self.report_failure(exc, "generation"))
+                return NOT_FOUND, abstention(language, self.templates, delivery_failure=self.report_failure(exc, "generation"))
             if all(claim_is_bound(claim, evidence, part_ids, strict=self.options.legal_claim_guards) for claim in draft.claims):
                 event("citation_validation", outcome="bound", claims=len(draft.claims))
                 break
@@ -235,9 +238,9 @@ class StructuredAnswers:
             record_draft_failure("invalid_binding")
         if draft is None:
             event("structured_disposition", reason="no_valid_draft")
-            return NOT_FOUND, abstention(language, delivery_failure="verification_failed")
+            return NOT_FOUND, abstention(language, self.templates, delivery_failure="verification_failed")
         if draft.clarification and not draft.claims and re.fullmatch(r"[^<>\[\]\n\r?]+\?", draft.clarification):
-            return CLARIFY_PREFIX + draft.clarification, abstention(language)
+            return CLARIFY_PREFIX + draft.clarification, abstention(language, self.templates)
         if draft.evidence_status == "conflicting":
             ids = set(draft.conflict_source_ids)
             if judge and len(ids) >= 2 and ids <= evidence.keys():
@@ -253,23 +256,23 @@ class StructuredAnswers:
                             if self.validate_provider_json(JudgeResult, self.invoke(prompt, data, tokens=64)).supported == [True]:
                                 return conflicting_answer(language, items)
                         except Exception as exc:
-                            return NOT_FOUND, abstention(language, delivery_failure=self.report_failure(
+                            return NOT_FOUND, abstention(language, self.templates, delivery_failure=self.report_failure(
                                 exc, "conflict_validation", fallback="verification_failed"))
-            return NOT_FOUND, abstention(language)
+            return NOT_FOUND, abstention(language, self.templates)
         if draft.evidence_status == "insufficient":
             event("structured_disposition", reason="model_declared_insufficient")
-            return NOT_FOUND, abstention(language)
+            return NOT_FOUND, abstention(language, self.templates)
         claims = [claim for claim in draft.claims if claim_is_bound(claim, evidence, part_ids, strict=self.options.legal_claim_guards)]
         if not claims:
             failure = "verification_failed" if draft.claims else None
-            return NOT_FOUND, abstention(language, delivery_failure=failure)
+            return NOT_FOUND, abstention(language, self.templates, delivery_failure=failure)
         if not judge:
-            return NOT_FOUND, abstention(language)
+            return NOT_FOUND, abstention(language, self.templates)
         try:
             judgments = self.judge_claims(claims, evidence)
         except Exception as exc:
             event("faithfulness_error", error_type=type(exc).__name__)
-            return NOT_FOUND, abstention(language, delivery_failure=self.report_failure(
+            return NOT_FOUND, abstention(language, self.templates, delivery_failure=self.report_failure(
                 exc, "faithfulness", fallback="verification_failed"))
         all_reviewed = all(judgments)
         event("faithfulness_validation", accepted=sum(judgments), evaluated=len(judgments))
@@ -277,12 +280,12 @@ class StructuredAnswers:
         if not claims:
             event("structured_disposition", reason="no_claims_after_binding_or_faithfulness")
             record(answer_validation="unsupported_claims")
-            return NOT_FOUND, abstention(language, delivery_failure="verification_failed")
+            return NOT_FOUND, abstention(language, self.templates, delivery_failure="verification_failed")
         markers = list(dict.fromkeys(marker for claim in claims for marker in claim.source_ids))
         selected = [evidence[marker] for marker in markers]
         if len(markers) > (8 if required else 6 if part_ids else 3):
             record(answer_validation="too_many_distinct_sources")
-            return NOT_FOUND, abstention(language, delivery_failure="verification_failed")
+            return NOT_FOUND, abstention(language, self.templates, delivery_failure="verification_failed")
         covers_articles = all(any(number in {item["article"], item["clause"]} for item in selected) for number in required_articles)
         covers_sources = all(any(item["document_reference"] in group for item in selected) for group in comparison_docs)
         ranked_support = supporting_stages(selected) >= self.options.legal_min_supporting_stages

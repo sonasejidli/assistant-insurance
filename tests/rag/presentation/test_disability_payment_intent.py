@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from App import main
 from App.modules.rag.application.capture import recording
 from App.modules.rag.domain.query import intent
-from App.modules.rag.module import current_retriever, options, query_planner
+from evaluation.application import current_retriever, options, query_planner, terminology
 
 
 QUESTION = "Əlillik müəyyən olunarsa, funksiyaların pozulma faizinə görə nə qədər ödənilir?"
@@ -44,7 +44,7 @@ class DisabilityPaymentIntentTests(unittest.TestCase):
             "Fransanın paytaxtı haradır?",
         ):
             with self.subTest(question=question):
-                self.assertIn(intent.classify_intent_rule(question), {None, "out_of_scope"})
+                self.assertIn(intent.classify_intent_rule(question, terminology), {None, "out_of_scope"})
                 with patch.object(options, "intent_llm_enabled", False):
                     response = TestClient(main.app).post("/ask", json={"question": question, "language": "az"})
                 self.assertEqual(response.json()["intent"], "out_of_scope")

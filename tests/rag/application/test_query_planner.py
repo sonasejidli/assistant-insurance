@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from App.modules.rag.domain.legal import passages
 from App.modules.rag.domain.query import planning, resolution
 from App.modules.rag.infrastructure.llm import openrouter
-from App.modules.rag.module import query_planner
+from evaluation.application import query_planner, terminology
 
 
 MULTI = ("İş qəzası zamanı sığorta ödənişi necə hesablanır, hansı sənədlər tələb olunur "
@@ -13,7 +13,7 @@ MULTI = ("İş qəzası zamanı sığorta ödənişi necə hesablanır, hansı s
 
 
 def make_plan(text, history=()):
-    return query_planner.plan_query(resolution.resolve_query(text, list(history)), "az")
+    return query_planner.plan_query(resolution.resolve_query(text, list(history), terminology), "az")
 
 
 def hit(identifier):

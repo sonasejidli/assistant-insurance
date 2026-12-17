@@ -21,15 +21,9 @@ def phrase_pattern(phrases: list[str]) -> re.Pattern:
 
 
 class InsuranceTerminology:
-    def __init__(self, data: dict | None = None):
-        if data is not None:
-            self.load(data)
+    """The concepts of one dictionary. Whoever creates this supplies the data."""
 
-    def __getattr__(self, name):
-        # Only reached for attributes that load() has not set.
-        raise AttributeError(f"The insurance terminology is not installed ({name})")
-
-    def load(self, data: dict) -> None:
+    def __init__(self, data: dict):
         self.expansion_enabled = data.get("expansion_enabled", True)
         self.aliases = {key: value["aliases"] for key, value in data["concepts"].items()}
         self.evidence_concepts = {key for key, value in data["concepts"].items()
@@ -91,7 +85,3 @@ class InsuranceTerminology:
                     if plausible:
                         alternatives.append(plausible)
         return concepts, list(dict.fromkeys(alternatives))
-
-
-# The dictionary is data. The composition root installs it once at startup.
-TERMINOLOGY = InsuranceTerminology()

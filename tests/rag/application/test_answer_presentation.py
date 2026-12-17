@@ -1,8 +1,9 @@
 import unittest
 
 from App.modules.rag.application.services import free_text_answers
-from App.modules.rag.domain.answers import citations, release, templates
+from App.modules.rag.domain.answers import citations, release
 from App.modules.rag.infrastructure.config import catalogs
+from tests.support import TEMPLATES
 
 
 QUESTION = "Könüllü tibbi sığortanı istədiyim vaxt ləğv edə bilərəmmi?"
@@ -22,7 +23,7 @@ class AnswerPresentationTests(unittest.TestCase):
         draft = citations.PARTIAL_PREFIX + f"- {CLAIM} [S1]"
         validated = free_text_answers.validate_generated_answer(draft, [hit], {0})
         self.assertEqual(validated, draft)
-        reply = citations.format_answer(validated, [hit], "az")
+        reply = citations.format_answer(validated, [hit], "az", templates=TEMPLATES)
         self.assertEqual(reply["answer"], f"- {CLAIM} [S1]")
         self.assertEqual(reply["sources"][0]["clause"], "6.1.1")
         self.assertIsNone(free_text_answers.validate_generated_answer(draft.replace("[S1]", "[S2]"), [hit], {0}))
@@ -41,7 +42,7 @@ class AnswerPresentationTests(unittest.TestCase):
                                   "temporal_status": "reference_date_unspecified"}]}
         limitation = "Bu bənd ləğvin istənilən vaxt mümkün olduğunu təsdiqləmir."
         reply = release.release(
-            {}, "PARTIAL", verdict, authority, [], "az",
+            {}, "PARTIAL", verdict, authority, [], "az", templates=TEMPLATES,
             trusted_notices=[{"code": "timing_not_established", "az": limitation, "en": ""}],
         )
         self.assertTrue(reply["answer"].startswith(f"{CLAIM} [S1]\n\n{limitation}"))
@@ -55,8 +56,8 @@ class AnswerPresentationTests(unittest.TestCase):
         for mode in (None, "NOT_FOUND"):
             with self.subTest(mode=mode):
                 result = {"verified_mode": mode, "claims": [], "reason": "generation_unavailable", "parts": {}}
-                reply = release.release({}, "NOT_FOUND", result, {}, [], "az")
+                reply = release.release({}, "NOT_FOUND", result, {}, [], "az", templates=TEMPLATES)
                 self.assertEqual(reply["answer_mode"], mode)
-                self.assertTrue(reply["answer"].startswith(templates.limited_answer("az")))
+                self.assertTrue(reply["answer"].startswith(TEMPLATES.limited_answer("az")))
                 self.assertEqual(reply["sources"], [])
                 self.assertNotIn(CLAIM, reply["answer"])

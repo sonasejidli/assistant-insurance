@@ -7,7 +7,7 @@ from collections import Counter
 
 from App.modules.rag.application.capture import current
 from App.modules.rag.infrastructure.llm import openrouter
-from App.modules.rag.module import legal_answers
+from evaluation.application import legal_answers
 from evaluation.verified_adversarial import FIXTURES, execute_attack, inputs, read
 
 

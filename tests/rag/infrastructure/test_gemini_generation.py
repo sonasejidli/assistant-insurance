@@ -12,7 +12,7 @@ from httpx2 import MockTransport, ReadTimeout, Response as SDKResponse
 from App.modules.rag.application.capture import recording
 from App.modules.rag.application.services import structured_answers
 from App.modules.rag.infrastructure.llm import gemini, openrouter
-from App.modules.rag.module import legal_answers, options
+from evaluation.application import legal_answers, options
 from evaluation.verified_release_benchmark import execute, inputs
 
 
@@ -85,7 +85,7 @@ class GeminiGenerationTests(unittest.TestCase):
         http_options = self.client.call_args.kwargs["http_options"]
         self.assertEqual((http_options.timeout, http_options.retry_options.attempts), (12000, 1))
         self.openrouter.assert_called_once()
-        self.assertEqual(self.openrouter.call_args.kwargs["api_key"], "fixture-openrouter-key")
+        self.assertEqual(self.openrouter.call_args.kwargs["api_key"].get_secret_value(), "fixture-openrouter-key")
         self.assertEqual(self.openrouter.call_args.kwargs["model"], "fixture-judge")
         self.assertEqual(self.openrouter.call_args.kwargs["max_tokens"], 220)
         attempt = row["generation_attempts"][0]

@@ -9,6 +9,7 @@ from statistics import mean
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from App.modules.rag.domain.language.lexical import lexical_query
+from App.modules.rag.infrastructure.config import catalogs
 from App.modules.rag.infrastructure.retrieval.bm25 import RetrievalBM25
 
 BASELINE = (1.5, 0.75)
@@ -37,15 +38,16 @@ def main():
     fixture = json.loads(args.fixture.read_text(encoding="utf-8"))
     chunks = fixture["chunks"]
     docs = [chunk["doc"] for chunk in chunks]
+    terminology = catalogs.terminology()
     splits = {}
     for name in ("tuning", "holdout"):
         cases = fixture[name]
         if not cases or any(not case["relevant_docs"] or not set(case["relevant_docs"]) <= set(docs) for case in cases):
             parser.error(f"{name} requires cases with valid document labels")
-        splits[name] = [(lexical_query(case["question"])[0], set(case["relevant_docs"])) for case in cases]
+        splits[name] = [(lexical_query(case["question"], terminology)[0], set(case["relevant_docs"])) for case in cases]
 
     def score(params, split):
-        index = RetrievalBM25.from_chunks(chunks, k1=params[0], b=params[1])
+        index = RetrievalBM25.from_chunks(chunks, terminology, k1=params[0], b=params[1])
         return evaluate(index, docs, splits[split], args.k)
 
     tuning_scores = {params: score(params, "tuning") for params in GRID}

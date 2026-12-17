@@ -10,7 +10,7 @@ from App import main
 from App.modules.rag.application.capture import record
 from App.modules.rag.domain.answers import release
 from App.modules.rag.domain.query import resolution
-from App.modules.rag.module import current_retriever, gate, query_planner
+from evaluation.application import current_retriever, gate, query_planner, terminology
 from App.modules.rag.presentation import schemas
 from evaluation.legal_answer_quality import inputs
 from evaluation.verified_release_benchmark import FIXTURES, create, evaluate, read
@@ -39,10 +39,10 @@ class VerifiedReleaseTests(unittest.TestCase):
         ]
         for count in (2, 3):
             with self.subTest(count=count):
-                resolved = resolution.resolve_query(" ".join(questions[:count]), [])
+                resolved = resolution.resolve_query(" ".join(questions[:count]), [], terminology)
                 plan = query_planner.plan_query(resolved, "az", forced=True, preserve_explicit_parts=True)
                 self.assertEqual(len(plan.parts), count)
-        resolved = resolution.resolve_query("Bəs istisnalar necə?", [questions[0]])
+        resolved = resolution.resolve_query("Bəs istisnalar necə?", [questions[0]], terminology)
         plan = query_planner.plan_query(resolved, "az", forced=True, preserve_explicit_parts=True)
         self.assertEqual(plan.resolution.history, (questions[0],))
 
@@ -53,7 +53,7 @@ class VerifiedReleaseTests(unittest.TestCase):
 
         with patch.dict("os.environ", {"LEGAL_VERIFIED_RELEASE": "1"}):
             result = gate.enforce(
-                schemas.ask_command(schemas.Question(question="Sığorta ödənişi nə vaxt verilir?")), [], answer)
+                schemas.ask_command(schemas.Question(question="Sığorta ödənişi nə vaxt verilir?")), list, answer)
         self.assertIsNone(result["answer_mode"])
         self.assertNotIn("Unsafe unsupported legal claim", result["answer"])
         self.assertEqual(result["sources"], [])

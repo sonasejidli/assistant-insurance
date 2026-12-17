@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass, field
 
 from App.modules.rag.domain.language.azerbaijani import normalize_az
+from App.modules.rag.domain.language.terminology import InsuranceTerminology
 from App.modules.rag.domain.query.intent import SOCIAL_INTENTS, Intent, classify_intent_rule
 from App.modules.rag.domain.query.resolution import QueryResolution, is_follow_up
 
@@ -138,11 +139,11 @@ def provision_variant(question):
     return formal_variant(question)
 
 
-def plan_query(resolution: QueryResolution, language: str, *, classify: Callable[[str, str], Intent],
-               forced: bool = False, direct: bool = False, reliability: bool = False, provision: bool = False,
+def plan_query(resolution: QueryResolution, language: str, terminology: InsuranceTerminology, *,
+               classify: Callable[[str, str], Intent], forced: bool = False, direct: bool = False, reliability: bool = False, provision: bool = False,
                preserve_explicit_parts: bool = False) -> QueryPlan:
     original = resolution.original
-    rule = classify_intent_rule(original)
+    rule = classify_intent_rule(original, terminology)
     if rule in SOCIAL_INTENTS:
         return QueryPlan(resolution, "greeting" if rule == "greeting" else "general_conversation", (), rule)
     if SOCIAL.fullmatch(original):
@@ -155,7 +156,7 @@ def plan_query(resolution: QueryResolution, language: str, *, classify: Callable
         return QueryPlan(resolution, "ambiguous_question", ())
     standalone = resolution.standalone
     candidate = ("insurance_question" if forced or direct or resolution.context else
-                 rule or classify_intent_rule(standalone) or classify(standalone, language))
+                 rule or classify_intent_rule(standalone, terminology) or classify(standalone, language))
     if candidate in SOCIAL_INTENTS:
         return QueryPlan(resolution, "greeting" if candidate == "greeting" else "general_conversation", (), candidate)
     if candidate == "out_of_scope":

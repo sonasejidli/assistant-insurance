@@ -73,7 +73,6 @@
     </section>
     <button id="clear-history" type="button" hidden>Clear conversation</button>
     <p class="footer">Answers are based on your documents. Not legal advice.</p>
-    <section class="card"><h2>Percentage calculator</h2><p>Arithmetic only: confirm the rate, base, thresholds, and eligibility in the applicable law.</p><div class="filters"><label>Base (AZN)<input id="base" type="number" min="0" step="0.01"></label><label>Rate (%)<input id="rate" type="number" min="0" max="100" step="0.001"></label></div><button id="calculate" type="button">Calculate</button><p id="calculation"></p></section>
   </main>
   <script type="application/json" id="bot-templates"><!-- bot-templates --></script>
   <script>
@@ -251,16 +250,6 @@
       welcome.hidden = false;
       question.value = '';
       question.focus();
-    });
-    document.getElementById('calculate').addEventListener('click', async () => {
-      const base = document.getElementById('base').value, rate = document.getElementById('rate').value;
-      const output = document.getElementById('calculation');
-      if (!base || !rate) { output.textContent = 'Enter a base and rate.'; return; }
-      try {
-        const response = await fetch('/calculate', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({base_azn: base, rate_percent: rate})});
-        const data = await response.json();
-        output.textContent = response.ok ? `${data.amount_azn} AZN. ${data.warning}` : 'Enter a valid base and rate.';
-      } catch { output.textContent = 'Could not reach the server.'; }
     });
     form.addEventListener('submit', async (event) => {
       event.preventDefault();

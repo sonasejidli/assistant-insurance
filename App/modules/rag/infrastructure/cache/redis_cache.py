@@ -1,6 +1,7 @@
 """Redis implementation of the cache port. A failing server only means that nothing is cached."""
 
 import logging
+from typing import cast
 
 from redis import Redis
 from redis.backoff import NoBackoff
@@ -20,7 +21,8 @@ class RedisCache:
 
     def get(self, key: str) -> bytes | None:
         try:
-            return self.client.get(key)
+            # The client only returns text when it is told to decode replies.
+            return cast(bytes | None, self.client.get(key))
         except (RedisError, OSError) as exc:
             self._unavailable(exc)
             return None

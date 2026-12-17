@@ -14,7 +14,7 @@ The included documents describe insurance legislation in Azerbaijan and are inte
 - Answers with cited law, article, and clause where available, and warnings for certain provisions delegating details to an executive authority.
 - Selectable Azerbaijani, Russian, and English responses and topic prompts for exclusions, tariffs, claims, limits, rights and duties, comparisons, and scenarios.
 - Clickable citations open indexed passages in a modal, with a PDF-page link when the page can be identified.
-- An arithmetic-only percentage calculator and an in-browser, temporary history of recent questions.
+- An in-browser, temporary history of recent questions.
 - Docker Compose setup with a health check.
 
 Only cited retrieved passages appear in `sources`. Citation labels are checked against retrieved passages, but this does not prove that the passages support every claim. Law names, numbers, articles, and clauses depend on heuristic extraction and may be absent or inaccurate. The executive-authority warning is also heuristic; it means the secondary regulation was not verified, not that an exhaustive search proved it absent.
@@ -101,8 +101,6 @@ Topic modes are model instructions, not certified legal rules. The API's `limits
 
 `previews` and `related_articles` contain links to indexed passages. Opening a preview shows its text and, if its full normalized text appears on exactly one extracted PDF page, a link to that page. Cross-page, repeated, OCR-altered, or otherwise unmatched text has no page link; no page is guessed. Preview and PDF endpoints are publicly accessible like the existing document endpoints.
 
-For standalone arithmetic, send `{"base_azn": "11000", "rate_percent": "1"}` to `POST /calculate`. The result is `110.00` AZN. This only multiplies the user-supplied base and rate; it does not derive or validate legal rates, thresholds, eligibility, or tiered formulas. Consult cited provisions separately.
-
 For retrieval without answer generation, send a request to `POST /search`:
 
 ```json
@@ -177,7 +175,7 @@ The experimental path supports `RERANK_BATCH_SIZE` (default 8) and `RERANK_MAX_T
 
 BM25 retains legal terms as surface tokens and adds distinct tokens for article and clause IDs, law numbers, amounts with currency, and percentages. Equivalent formats such as `5 000 manat` and `5000 AZN`, or `2,50 faiz` and `2.5%`, match the same value. Explicit article queries still use exact lookup.
 
-Docker Compose runs Qdrant with a persistent `qdrant-storage` volume. For a standalone API, set `QDRANT_URL` and optionally `QDRANT_API_KEY` to use a server, or set `QDRANT_PATH` for a persistent local index in a single process. Without either setting, startup fails with an error. In-memory Qdrant has to be chosen with `QDRANT_MODE=memory` and works only with `APP_ENV=development` or `APP_ENV=test` (the default is `production`). `QDRANT_MODE` can also be `server` or `local`. Startup checks the URL format and the API key, and stops if the server cannot be reached or rejects the key. The collection name uses `QDRANT_COLLECTION` as a prefix and changes with the corpus, metadata, or embedding model. `QDRANT_TIMEOUT_SECONDS` (default 30) limits each indexing request. Indexing retries timeouts and temporary server errors; a search waits at most 5 seconds per attempt and retries once if the connection drops or the server is briefly unavailable.
+Docker Compose runs Qdrant with a persistent `qdrant-storage` volume. For a standalone API, set `QDRANT_URL` and optionally `QDRANT_API_KEY` to use a server, or set `QDRANT_PATH` for a persistent local index. Qdrant locks that folder for one process, and applications within the process share it. Without either setting, startup fails with an error. In-memory Qdrant has to be chosen with `QDRANT_MODE=memory` and works only with `APP_ENV=development` or `APP_ENV=test` (the default is `production`). `QDRANT_MODE` can also be `server` or `local`. Startup checks the URL format and the API key, and stops if the server cannot be reached or rejects the key. The collection name uses `QDRANT_COLLECTION` as a prefix and changes with the corpus, metadata, or embedding model. `QDRANT_TIMEOUT_SECONDS` (default 30) limits each indexing request. Indexing retries timeouts and temporary server errors; a search waits at most 5 seconds per attempt and retries once if the connection drops or the server is briefly unavailable.
 
 The existing PDF and text ingestion pipeline still preserves pages and legal hierarchy. It prefers sentence boundaries within a passage and uses `INDEX_CHUNK_CHARS` (default `1200`) as its character budget. The lexical and semantic branches run through LangGraph, followed by fusion, reranking, and evidence selection. Generation consumes the selected passages separately.
 
@@ -304,6 +302,13 @@ In a Python environment with the application's dependencies and PyTorch installe
 python -m unittest discover -s tests
 ```
 
+Check the types with [Pyright](https://github.com/microsoft/pyright) 1.1.414, as CI does. `pyrightconfig.json` covers all of `App`:
+
+```sh
+pip install pyright==1.1.414
+pyright
+```
+
 The account tests run on storage in memory, and the Qdrant tests in memory and on a temporary local path. To run the account tests on PostgreSQL as well, start a disposable server and set `DATABASE_TEST_URL`. Each test uses its own schema:
 
 ```powershell
@@ -346,7 +351,6 @@ App/
   migrate.py         Command that creates and updates the database tables
   modules/
     users/           Accounts and sessions
-    premiums/        Premium calculator
     rag/             Questions, search, documents and the vector index
   shared/            Errors and environment loading used by every module
   config/            Terminology, reply templates and release policy (JSON)
@@ -369,9 +373,18 @@ infrastructure/      Adapters for storage, models and settings
 presentation/        FastAPI routes and request schemas
 ```
 
-Dependencies point inward: presentation and infrastructure use application and domain, application uses domain, and domain uses neither. Modules never import each other. `bootstrap.py` passes a module what it needs from another one, such as the disclaimer text that the calculator gets from `rag`. `rag/prepare_index.py` is the second public file of `rag`.
+Dependencies point inward: presentation and infrastructure use application and domain, application uses domain, and domain uses neither. Modules never import each other. If one needs something from another, `bootstrap.py` passes it in. `users` and `rag` currently need nothing from each other. `rag/prepare_index.py` is the second public file of `rag`.
 
-To add a module, create its folder, add it to `bootstrap.py` and register it in `PUBLIC` in `tests/test_architecture.py`. That test fails when an import crosses a module or layer boundary.
+To add a module, create its folder, add it to `bootstrap.py` and register it in `PUBLIC` in `tests/test_architecture.py`. To remove one, undo the same three steps and delete its tests. The architecture test fails when an import crosses a module or layer boundary.
+
+`rag.QuestionAnswering` holds everything one application needs: its settings, terminology, reply templates, use cases and retriever. `create_app()` builds a new one each time, so several applications can run in one process without sharing a retriever. The retriever and the Redis cache open at startup and are released at shutdown, and the cache is also released when the retriever fails to open or close. The embedding and reranker models are large and only read, so each is loaded once per process and shared. Settings come from the environment of the process, so they are the same for every application in it. Scripts and tests reach the objects of `App.main` through `evaluation/application.py`.
+
+`tests/test_architecture.py` also checks that:
+
+- the domain uses only listed parts of the standard library, with no dynamic imports and no file, network, database or environment access
+- each storage client and model SDK stays in the adapter folder that owns it
+- `main.py`, `bootstrap.py` and the `module.py` files it calls contain wiring only: no calculations, comparisons of values or other decisions
+- every port is listed in `PORTS` with its implementation, and their members, arguments and types agree. Pyright checks the types in full.
 
 ### How the modular monolith was built
 
@@ -381,7 +394,7 @@ The backend began as one folder of Python files in which routes, business rules,
 
 **2. Enforce the layers with a test** (`436994e`). `tests/test_architecture.py` reads the imports of every file and fails when one points outward.
 
-**3. Split the layers into modules** (`ba60ec9`). The code was divided by business capability: `users`, `premiums` and `rag`. Each module got its own layers. Only code that every module needs went to `shared`.
+**3. Split the layers into modules** (`ba60ec9`). The code was divided by business capability: `users`, `rag` and a premium calculator, `premiums`, which has since been removed. Each module got its own layers. Only code that every module needs went to `shared`.
 
 **4. Give each module one entrance** (`ba60ec9`). `module.py` builds the module and hides everything behind it. This is the one in `users`:
 
@@ -390,7 +403,7 @@ def create_router() -> APIRouter:
     return AccountRoutes(Accounts(PostgresAccounts(database_url)), always_secure=secure_cookie).router()
 ```
 
-**5. Connect the modules in one place** (`ba60ec9`). The calculator shows a legal notice that belongs to `rag`. Instead of importing `rag`, it receives the function from `App/bootstrap.py`:
+**5. Connect the modules in one place** (`ba60ec9`). The calculator showed a legal notice that belongs to `rag`. Instead of importing `rag`, it received the function from `App/bootstrap.py`:
 
 ```python
 app.include_router(users.create_router())
@@ -417,7 +430,9 @@ class AccountRepository(Protocol):
 
 **9. Pass in what was still fetched** (`32ba8d5`, `2e1cdb1`). Adapters take their configuration from the settings files instead of the environment. Use cases receive the retriever instead of getting it from a route.
 
-To confirm that behavior stayed the same, 1,570 recorded requests were replayed after the module split and again after the last step. Both runs matched the original responses.
+**10. Remove hidden setup.** Importing the catalogs used to load the JSON files into global objects that the domain read. Now `module.py` loads the terminology and templates and passes them to the code that uses them.
+
+To confirm that behavior stayed the same, 1,570 recorded requests were replayed after the module split and again after step 9. Both runs matched the original responses.
 
 Run the boundary check with:
 

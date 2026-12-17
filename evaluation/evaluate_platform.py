@@ -15,7 +15,7 @@ from App.modules.rag.domain.legal.documents import link_references
 from App.modules.rag.domain.query.resolution import resolve_query
 from App.modules.rag.infrastructure.retrieval import embeddings
 from App.modules.rag.infrastructure.retrieval.bm25 import RetrievalBM25
-from App.modules.rag.module import query_planner
+from evaluation.application import query_planner, terminology
 from evaluation.benchmark_insurance import read_fixture
 from evaluation.build_real_insurance_dataset import digest
 from evaluation.evaluate_bge_reranking import shortlist, stage_quality
@@ -64,10 +64,10 @@ def fixture_lock(dataset):
 
 def lexical_baseline():
     chunks, cases, _ = read_fixture()
-    bm25 = RetrievalBM25.from_chunks(chunks)
+    bm25 = RetrievalBM25.from_chunks(chunks, terminology)
     ranks = []
     for case in cases:
-        tokens, _ = lexical.lexical_query(case["query"])
+        tokens, _ = lexical.lexical_query(case["query"], terminology)
         scores = bm25.get_scores(tokens)
         ranks.append([case["id"], sorted(range(len(chunks)), key=lambda i: -scores[i])[:10]])
     return {"cases": len(cases), "lexical_ranking_hash": digest(ranks)}
@@ -146,7 +146,7 @@ def summarize(rows):
 
 def evaluate_case(retriever, documents, case, *, rerank=False, llm=False):
     query = case["query"]
-    resolution = resolve_query(query, case["history"], direct_article=bool(lexical.article_number(query)))
+    resolution = resolve_query(query, case["history"], terminology, direct_article=bool(lexical.article_number(query)))
     grades = {item["parent_passage_id"]: item["relevance"] for item in case["evidence"]}
     row = {"id": case["id"], "category": case["category"], "stages": {}, "covered": case["covered"],
            "candidate_selection_failures": [], "reranker_demotions_at_5": []}

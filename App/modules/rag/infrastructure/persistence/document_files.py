@@ -1,6 +1,7 @@
 """Original PDF files of indexed documents."""
 
 from pathlib import Path
+from typing import cast
 
 from App.modules.rag.infrastructure.config.settings import STAGED_LEGAL_SOURCES, TEXT_DIR
 
@@ -20,4 +21,4 @@ class PdfFiles:
         import pymupdf
 
         with pymupdf.open(path) as pdf:
-            return [page.get_text(sort=True) for page in pdf]
+            return [cast(str, page.get_text(sort=True)) for page in pdf]

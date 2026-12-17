@@ -12,11 +12,11 @@ from fastapi.testclient import TestClient
 from App import main
 from App.modules.rag.application.services import free_text_answers
 from App.modules.rag.application.tracing import retrieval_trace
-from App.modules.rag.domain.answers import citations, salary, templates
+from App.modules.rag.domain.answers import citations, salary
 from App.modules.rag.domain.query import resolution
 from App.modules.rag.infrastructure.llm import openrouter
 from App.modules.rag.infrastructure.retrieval import text_retriever
-from App.modules.rag.module import ask_use_case, current_retriever, legal_answers, options, query_planner, question_routes, text_answers
+from evaluation.application import ask_use_case, current_retriever, legal_answers, options, query_planner, question_routes, templates, terminology, text_answers
 from App.modules.rag.presentation import schemas
 from tests.support import clause, indexed, RetrieverCase, REQUEST, serve
 
@@ -26,7 +26,7 @@ MULTI = ("İş qəzası zamanı sığorta ödənişi necə hesablanır, hansı s
 
 
 def make_plan(text, history=()):
-    return query_planner.plan_query(resolution.resolve_query(text, list(history)), "az")
+    return query_planner.plan_query(resolution.resolve_query(text, list(history), terminology), "az")
 
 
 def hit(identifier):

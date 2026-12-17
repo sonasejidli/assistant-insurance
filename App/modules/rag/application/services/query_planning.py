@@ -10,6 +10,7 @@ from App.modules.rag.application.options import AnswerOptions, RetrievalSettings
 from App.modules.rag.application.ports import LanguageModel
 from App.modules.rag.application.tracing import event, stage_timing
 from App.modules.rag.domain.language.azerbaijani import normalize_az
+from App.modules.rag.domain.language.terminology import InsuranceTerminology
 from App.modules.rag.domain.legal.passages import passage_id, passage_key
 from App.modules.rag.domain.query import planning
 from App.modules.rag.domain.query.intent import Intent, classify_intent_rule
@@ -22,20 +23,20 @@ from App.modules.rag.domain.query.resolution import QueryResolution, resolve_que
 log = logging.getLogger(__name__)
 
 
-@stage_timing("query_resolution_timing", capture_only=True)
-def resolve_request(text: str, history: list[str], *, direct_article: bool):
-    resolution = resolve_query(text, history, direct_article=direct_article)
-    details = {"original_chars": len(text), "resolved_chars": len(resolution.standalone or ""),
-               "context_turns": len(resolution.context), "clarification_required": resolution.standalone is None}
-    log.debug("Query resolution recorded", extra={"event": "query_resolution", **details})
-    event("query_resolution", **details)
-    return resolution
-
-
 class QueryPlanner:
-    def __init__(self, model: LanguageModel, options: AnswerOptions):
+    def __init__(self, model: LanguageModel, options: AnswerOptions, terminology: InsuranceTerminology):
         self.model = model
         self.options = options
+        self.terminology = terminology
+
+    @stage_timing("query_resolution_timing", capture_only=True)
+    def resolve_request(self, text: str, history: list[str], *, direct_article: bool) -> QueryResolution:
+        resolution = resolve_query(text, history, self.terminology, direct_article=direct_article)
+        details = {"original_chars": len(text), "resolved_chars": len(resolution.standalone or ""),
+                   "context_turns": len(resolution.context), "clarification_required": resolution.standalone is None}
+        log.debug("Query resolution recorded", extra={"event": "query_resolution", **details})
+        event("query_resolution", **details)
+        return resolution
 
     def query_experiments(self) -> dict[str, bool]:
         provision = self.options.legal_provision_retrieval or self.options.legal_multipart_coverage
@@ -57,7 +58,7 @@ class QueryPlanner:
 
         reply = self.model.chat("classification", max_tokens=10)(None, prompt, purpose="classification")
         label = reply.text.strip().lower()
-        mapping = {
+        mapping: dict[str, Intent] = {
             "greeting": "greeting",
             "thanks": "thanks",
             "goodbye": "goodbye",
@@ -68,7 +69,7 @@ class QueryPlanner:
         return mapping.get(label, "out_of_scope")
 
     def classify_intent(self, text: str, language: str) -> Intent:
-        rule = classify_intent_rule(text)
+        rule = classify_intent_rule(text, self.terminology)
         if rule is not None:
             return rule
         return self.classify_intent_llm(text, language)
@@ -79,7 +80,7 @@ class QueryPlanner:
                    preserve_explicit_parts: bool = False) -> QueryPlan:
         options = self.options
         return planning.plan_query(
-            resolution, language, classify=self.classify_intent_llm, forced=forced, direct=direct,
+            resolution, language, self.terminology, classify=self.classify_intent_llm, forced=forced, direct=direct,
             reliability=options.legal_retrieval_v2 if reliability is None else reliability,
             provision=(options.legal_provision_retrieval or options.legal_multipart_coverage) if provision is None else provision,
             preserve_explicit_parts=preserve_explicit_parts,
@@ -124,7 +125,7 @@ class QueryPlanner:
         for part in parts:
             route = route_query(part.question)
             variants = self.generated_queries(part.question, alternatives=alternatives, hyde=hyde)
-            runs = [(part.question, filters, 1.0, None)]
+            runs: list[tuple[str, dict, float, str | None]] = [(part.question, filters, 1.0, None)]
             if (reliability or provision) and (variant := (provision_variant if provision else formal_variant)(part.question)):
                 runs.append((variant, filters, 0.30, None))
             runs.extend((candidate, filters, 0.35, None) for candidate in variants.alternatives)

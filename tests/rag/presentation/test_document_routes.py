@@ -8,7 +8,7 @@ import pymupdf
 from fastapi import HTTPException
 
 from App.modules.rag.infrastructure.persistence import document_files
-from App.modules.rag.module import document_routes
+from evaluation.application import document_routes
 from tests.support import serve
 
 

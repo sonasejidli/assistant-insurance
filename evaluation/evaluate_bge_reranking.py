@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from App.modules.rag.application.options import RetrievalSettings
 from App.modules.rag.domain.language import lexical
 from App.modules.rag.domain.query.resolution import resolve_query
+from App.modules.rag.infrastructure.config import catalogs
 from App.modules.rag.infrastructure.retrieval import bm25, embeddings, reranker, text_retriever
 from evaluation.benchmark_insurance import dcg
 from evaluation.evaluate_real_insurance import chunk_id, quality, read_archives, validate_dataset, verify_archives
@@ -53,10 +54,11 @@ def settings(weights, depth, rank_constant):
 
 def candidate_inputs(retriever, case):
     start = perf_counter()
-    query = resolve_query(case["query"], case["history"]).standalone
+    terminology = retriever.terminology
+    query = resolve_query(case["query"], case["history"], terminology).standalone
     if query is None:
         return None, (perf_counter() - start) * 1000
-    tokens, alternatives = lexical.lexical_query(query)
+    tokens, alternatives = lexical.lexical_query(query, terminology)
     state = {"question": query, "query_tokens": tokens, "alternative_concepts": alternatives,
              "eligible": list(range(len(retriever.chunks))), "k": 5}
     state.update(retriever._bm25(state))
@@ -207,7 +209,8 @@ def main():
     retriever = object.__new__(text_retriever.TextRetriever)
     retriever.chunks, retriever.documents, retriever.vector_index = chunks, documents, archives[1]
     retriever.settings = settings(WEIGHTS[0], 24, args.rrf_k)
-    retriever.bm25 = bm25.RetrievalBM25.from_chunks(chunks)
+    retriever.terminology = catalogs.terminology()
+    retriever.bm25 = bm25.RetrievalBM25.from_chunks(chunks, retriever.terminology)
     validation, heldout = split_cases(dataset["queries"])
     grid, weights, depth = validation_grid(retriever, validation, args.rrf_k)
     print(f"Validation {len(validation)}, held out {len(heldout)}. Selected {weights}, pool {depth}", flush=True)

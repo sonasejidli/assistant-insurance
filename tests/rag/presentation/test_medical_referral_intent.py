@@ -5,12 +5,10 @@ from fastapi.testclient import TestClient
 
 from App import main
 from App.modules.rag.application.capture import recording
-from App.modules.rag.application.services import query_planning
-from App.modules.rag.domain.answers import templates
 from App.modules.rag.domain.legal import document_parser
 from App.modules.rag.domain.query import intent
 from App.modules.rag.infrastructure.llm import openrouter
-from App.modules.rag.module import ask_use_case, current_retriever, legal_answers, options, query_planner
+from evaluation.application import ask_use_case, current_retriever, legal_answers, options, query_planner, templates, terminology
 
 
 MEDICAL_QUESTIONS = (
@@ -72,8 +70,8 @@ class MedicalReferralIntentTests(unittest.TestCase):
         with patch.object(query_planner, "classify_intent_llm", side_effect=AssertionError("Unexpected classifier call")):
             for question in MEDICAL_QUESTIONS:
                 with self.subTest(question=question):
-                    self.assertEqual(intent.classify_intent_rule(question), "insurance_question")
-                    resolution = query_planning.resolve_request(question, [], direct_article=False)
+                    self.assertEqual(intent.classify_intent_rule(question, terminology), "insurance_question")
+                    resolution = query_planner.resolve_request(question, [], direct_article=False)
                     self.assertEqual(query_planner.plan_query(resolution, "az").intent, "insurance_question")
 
     def test_retrieved_but_insufficient_evidence_abstains(self):

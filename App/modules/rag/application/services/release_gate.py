@@ -10,6 +10,7 @@ from App.modules.rag.application.capture import current, recording
 from App.modules.rag.application.options import AnswerOptions
 from App.modules.rag.application.ports import LegalCatalogs
 from App.modules.rag.domain.answers import release, retrieved_sources
+from App.modules.rag.domain.answers.templates import ReplyTemplates
 from App.shared.application.errors import ApplicationError
 
 
@@ -25,10 +26,12 @@ def trusted_profile(command, profiles: dict) -> dict:
 
 
 class ReleaseGate:
-    def __init__(self, options: AnswerOptions, catalogs: LegalCatalogs, check_serializable: Callable[[dict], object]):
+    def __init__(self, options: AnswerOptions, catalogs: LegalCatalogs, check_serializable: Callable[[dict], object],
+                 templates: ReplyTemplates):
         self.options = options
         self.catalogs = catalogs
         self.check_serializable = check_serializable
+        self.templates = templates
 
     def check_configuration(self) -> None:
         profiles, policy = self.catalogs.verified_release()
@@ -40,8 +43,8 @@ class ReleaseGate:
         profiles, policy = self.catalogs.verified_release()
         return release.verifier_projection(trusted_profile(command, profiles), capture, documents, policy)
 
-    def enforce(self, command, documents: list[dict], answer: Callable[[], dict]) -> dict:
-        """Run `answer` and return only what the verifier supports."""
+    def enforce(self, command, documents: Callable[[], list[dict]], answer: Callable[[], dict]) -> dict:
+        """Run `answer` and return only what the verifier supports. Documents are read only when there is something to verify."""
         if not self.options.verified_release_enabled():
             return answer()
         existing = current.get()
@@ -65,14 +68,14 @@ class ReleaseGate:
                     return response
                 phase = "verification"
                 phase_started = perf_counter()
-                result, audit, conflicts = self.verify(command, capture, documents)
+                result, audit, conflicts = self.verify(command, capture, documents())
                 if not isinstance(result, dict) or result["verified_mode"] not in (None, "FULL", "PARTIAL", "NOT_FOUND"):
                     raise ValueError("Invalid verifier decision")
                 stage_ms[phase] = round((perf_counter() - phase_started) * 1000, 2)
                 phase = "release"
                 phase_started = perf_counter()
                 final = release.release(response, capture.get("mode"), result, capture.get("source_authority", {}), conflicts,
-                                        capture.get("release_language", "az"),
+                                        capture.get("release_language", "az"), templates=self.templates,
                                         trusted_notices=audit.get("trusted_missing_information", []),
                                         unresolved_parts=audit.get("unresolved_parts", []))
                 stage_ms[phase] = round((perf_counter() - phase_started) * 1000, 2)

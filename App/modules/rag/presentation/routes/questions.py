@@ -28,7 +28,7 @@ class QuestionRoutes:
         SearchRequest = self.SearchRequest
 
         @router.post("/search")
-        def search_documents(query: SearchRequest, request: Request):
+        def search_documents(query: SearchRequest, request: Request):  # pyright: ignore[reportInvalidTypeForm]  (built at startup)
             return self.search_documents(query, request)
 
         @router.post("/ask", name="ask")

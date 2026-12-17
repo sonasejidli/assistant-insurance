@@ -6,6 +6,7 @@ from math import isfinite
 from random import uniform
 import re
 from time import perf_counter, sleep
+from typing import Any
 
 from App.modules.rag.application.capture import current, resources
 
@@ -52,10 +53,10 @@ def provider_error(exc, api_key):
     if response is None:
         response = getattr(exc, "response", None)
     status = getattr(response, "status_code", None)
-    details = {"error_type": type(exc).__name__}
+    details: dict[str, Any] = {"error_type": type(exc).__name__}
     if response is None and type(code := getattr(exc, "code", None)) is int and 400 <= code < 600:
         return {**details, "http_status": code}
-    if type(status) is int:
+    if response is not None and type(status) is int:
         details["http_status"] = status
         for name in ("x-request-id", "x-openrouter-request-id", "x-generation-id"):
             request_id = response.headers.get(name)
@@ -103,8 +104,7 @@ def provider_error(exc, api_key):
 
 def invoke_provider(invoke, messages, *, config, purpose, attempt=None):
     row = current.get()
-    policy = row.get("provider_retry_policy") if row is not None else None
-    if policy is None:
+    if row is None or (policy := row.get("provider_retry_policy")) is None:
         return invoke(messages, config=config)
     scope = resources.get()
     invocation = len(row["provider_calls"]) + 1

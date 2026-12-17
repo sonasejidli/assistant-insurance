@@ -48,12 +48,13 @@ def prepare(mode: str, manifest: bool):
     elif prepared_index_required():
         raise SystemExit("Unset RAG_REQUIRE_PREPARED_INDEX during index preparation.")
     from App.modules.rag.application.use_cases.prepare_index import index_manifest
+    from App.modules.rag.infrastructure.config import catalogs
     from App.modules.rag.infrastructure.retrieval import qdrant_collections
     from App.modules.rag.infrastructure.retrieval.text_retriever import TextRetriever
     from App.modules.rag.infrastructure.telemetry.startup import startup_stage
 
     with startup_stage("prepare_index"):
-        retriever = TextRetriever(build_index=not manifest)
+        retriever = TextRetriever(terminology=catalogs.terminology(), build_index=not manifest)
         try:
             if manifest:
                 print(json.dumps(index_manifest(retriever), sort_keys=True))

@@ -12,6 +12,7 @@ from benchmark_insurance import latency, measure, metrics, read_fixture
 from App.modules.rag.application.options import RetrievalSettings
 from App.modules.rag.domain.language import lexical
 from App.modules.rag.domain.query.resolution import QueryResolution, resolve_query
+from App.modules.rag.infrastructure.config import catalogs
 from App.modules.rag.infrastructure.retrieval import embeddings, qdrant_index, reranker, text_retriever
 
 
@@ -56,6 +57,7 @@ def legacy_embed(texts, kind="passage"):
 
 
 def run_case(retriever, case, before):
+    terminology = retriever.terminology
     original = case["query"]
     history = case.get("history", [])
 
@@ -64,11 +66,11 @@ def run_case(retriever, case, before):
             standalone = f"{history[-1]} {original}" if history and original.lower().startswith("bəs ") else original
             query = QueryResolution(original, standalone)
         else:
-            query = resolve_query(original, history)
+            query = resolve_query(original, history, terminology)
         if query.standalone is None:
             return None, query
         # The existing benchmark disables exact article shortcuts.
-        tokens, alternatives = lexical.lexical_query(query.bm25_query)
+        tokens, alternatives = lexical.lexical_query(query.bm25_query, terminology)
         state = {"question": query.standalone, "original_question": original, "k": 5,
                  "dense_query": query.dense_query, "rerank_query": original if before else query.rerank_query,
                  "eligible": list(range(len(retriever.chunks))), "query_tokens": tokens,
@@ -95,9 +97,9 @@ def compare(chunks, cases, label):
     ), patch.multiple(qdrant_index, APP_ENV="development", QDRANT_MODE="memory", QDRANT_PATH="",
                          QDRANT_URL="", QDRANT_API_KEY=""):
         with patch.multiple(text_retriever, plan_passages=lambda chunks, texts: None, embed=legacy_embed):
-            before = text_retriever.TextRetriever(settings)
+            before = text_retriever.TextRetriever(settings, terminology=catalogs.terminology())
         try:
-            after = text_retriever.TextRetriever(settings)
+            after = text_retriever.TextRetriever(settings, terminology=catalogs.terminology())
             try:
                 pair = ((True, before), (False, after))
                 for old, retriever in pair:

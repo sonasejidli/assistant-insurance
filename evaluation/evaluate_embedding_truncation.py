@@ -12,6 +12,7 @@ from qdrant_client import models
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from App.modules.rag.infrastructure.config import catalogs
 from App.modules.rag.infrastructure.retrieval import embeddings
 from App.modules.rag.infrastructure.retrieval.text_retriever import TextRetriever
 
@@ -75,7 +76,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--baseline", required=True, help="Existing Qdrant collection with one vector per parent")
     args = parser.parse_args()
-    retriever = TextRetriever()
+    retriever = TextRetriever(terminology=catalogs.terminology())
     try:
         index = retriever.vector_index
         client = index.client

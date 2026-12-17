@@ -9,7 +9,7 @@ from xml.etree import ElementTree
 
 from App.modules.rag.application.capture import model_attempt
 from App.modules.rag.infrastructure.llm import openrouter
-from App.modules.rag.module import legal_answers
+from evaluation.application import legal_answers
 from evaluation.verified_adversarial import transport
 from evaluation.verified_release_benchmark import execute, inputs
 

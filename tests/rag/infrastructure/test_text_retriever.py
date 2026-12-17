@@ -8,7 +8,7 @@ from App.modules.rag.application.services import retrieval
 from App.modules.rag.domain.language import lexical
 from App.modules.rag.infrastructure.config.settings import retrieval_settings
 from App.modules.rag.infrastructure.retrieval import reranker, text_retriever
-from tests.support import make_chunk, RetrieverCase
+from tests.support import make_chunk, RetrieverCase, TERMINOLOGY
 
 
 class TextRetrieverTests(RetrieverCase):
@@ -22,11 +22,11 @@ class TextRetrieverTests(RetrieverCase):
             result = self.retriever._rerank(state)
         self.assertEqual(rank.call_args.args[1], [candidates[index] for index in (0, 1, 4, 5)])
         self.assertEqual(result["candidates"], [candidates[index] for index in (5, 4, 1, 0, 2, 3)])
-        self.assertIn("policyholder", lexical.expand_query("sığortalı"))
-        self.assertIn("policyholder", lexical.expand_query("sığortalının"))
-        self.assertIn("beneficiary", lexical.expand_query("faydalananın"))
-        self.assertIn("insurer", lexical.expand_query("страховщик"))
-        self.assertNotIn("policyholder", lexical.expand_query("страховщик"))
+        self.assertIn("policyholder", lexical.expand_query("sığortalı", TERMINOLOGY))
+        self.assertIn("policyholder", lexical.expand_query("sığortalının", TERMINOLOGY))
+        self.assertIn("beneficiary", lexical.expand_query("faydalananın", TERMINOLOGY))
+        self.assertIn("insurer", lexical.expand_query("страховщик", TERMINOLOGY))
+        self.assertNotIn("policyholder", lexical.expand_query("страховщик", TERMINOLOGY))
 
     def test_expansion_does_not_replace_natural_language_embedding(self):
         self.embed.reset_mock()
@@ -71,7 +71,7 @@ class TextRetrieverTests(RetrieverCase):
         with patch.object(text_retriever, "load_chunks", return_value=chunks), patch.object(
             text_retriever, "embed", side_effect=lambda texts, kind: vectors if kind == "passage" else vectors[:1]
         ), patch.object(text_retriever, "rerank_documents", side_effect=lambda question, docs: docs):
-            retriever = text_retriever.TextRetriever()
+            retriever = text_retriever.TextRetriever(terminology=TERMINOLOGY)
             hits, _ = retriever.search("document", k=40)
         self.assertEqual(len(hits), 40)
 
@@ -89,7 +89,7 @@ class TextRetrieverTests(RetrieverCase):
         with patch.object(text_retriever, "load_chunks", return_value=chunks), patch.object(
             text_retriever, "embed", side_effect=lambda texts, kind: vectors if kind == "passage" else vectors[:1]
         ), patch.object(text_retriever, "rerank_documents", side_effect=lambda question, docs: docs):
-            retriever = text_retriever.TextRetriever(RetrievalSettings(vector_top_k=30))
+            retriever = text_retriever.TextRetriever(RetrievalSettings(vector_top_k=30), terminology=TERMINOLOGY)
             lexical = np.zeros(40)
             lexical[39] = 2.0
             retriever.bm25.get_scores = Mock(return_value=lexical)
@@ -166,7 +166,7 @@ class TextRetrieverTests(RetrieverCase):
             text_retriever, "rerank_documents",
             side_effect=lambda question, docs: sorted(docs, key=lambda doc: doc.metadata["index"]),
         ):
-            hits, _ = text_retriever.TextRetriever().search(question, k=2)
+            hits, _ = text_retriever.TextRetriever(terminology=TERMINOLOGY).search(question, k=2)
         self.assertEqual([hit["doc"] for hit in hits], ["premium-0", "payout"])
 
     def test_bm25_matches_nominal_forms_in_both_directions_and_preserves_semantic_query(self):
@@ -182,7 +182,7 @@ class TextRetrieverTests(RetrieverCase):
                     with patch.object(text_retriever, "load_chunks", return_value=chunks), patch.object(
                         text_retriever, "embed", side_effect=[vectors, vectors[1:]]
                     ) as embed_mock, patch.object(text_retriever, "rerank_documents", side_effect=lambda question, docs: docs):
-                        hits, _ = text_retriever.TextRetriever().search(question, k=1)
+                        hits, _ = text_retriever.TextRetriever(terminology=TERMINOLOGY).search(question, k=1)
                     self.assertEqual(hits, chunks[:1])
                     self.assertEqual(embed_mock.call_args.args, ([question],))
 
@@ -193,7 +193,7 @@ class TextRetrieverTests(RetrieverCase):
         with patch.object(text_retriever, "load_chunks", return_value=chunks), patch.object(
             text_retriever, "embed", side_effect=lambda texts, kind: vectors if kind == "passage" else vectors[:1]
         ):
-            retriever = text_retriever.TextRetriever()
+            retriever = text_retriever.TextRetriever(terminology=TERMINOLOGY)
             hits, score = retriever.search("document", filters={"insurance_type": "medical"})
         self.assertEqual(hits, [chunks[39]])
         self.assertAlmostEqual(score, 0.1)
@@ -217,8 +217,17 @@ class TextRetrieverTests(RetrieverCase):
         self.assertIn(f"Hüquqi sənəd: {hits[0]['metadata']['law_name']}", pairs[1][1])
         self.assertIs(hits[0], next(chunk for chunk in self.chunks if chunk["text"] == hits[0]["text"]))
 
+    def test_index_is_closed_when_a_later_step_fails(self):
+        for step in ("RetrievalBM25", "StateGraph"):
+            with (self.subTest(step=step), patch.object(text_retriever, "QdrantIndex") as index,
+                  patch.object(text_retriever, step) as failing):
+                failing.side_effect = failing.from_chunks.side_effect = MemoryError("too large")
+                with self.assertRaisesRegex(MemoryError, "too large"):
+                    text_retriever.TextRetriever(terminology=TERMINOLOGY)
+                index.return_value.close.assert_called_once_with()
+
     def test_graph_receives_optional_trace_configuration(self):
         with patch.object(text_retriever, "tracing_config", return_value={"tags": ["test"]}):
-            with patch.object(self.retriever.graph, "invoke", wraps=self.retriever.graph.invoke) as invoke:
+            with patch.object(self.retriever.graph.graph, "invoke", wraps=self.retriever.graph.graph.invoke) as invoke:
                 self.retriever.search("Article 20.0.2")
         self.assertEqual(invoke.call_args.kwargs["config"], {"tags": ["test"]})

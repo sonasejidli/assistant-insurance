@@ -9,7 +9,7 @@ from App.modules.rag.application.capture import recording
 from App.modules.rag.domain.legal import source_authority
 from App.modules.rag.infrastructure.config import catalogs
 from App.modules.rag.infrastructure.llm import openrouter
-from App.modules.rag.module import legal_answers, options, query_planner, question_routes
+from evaluation.application import legal_answers, options, query_planner, question_routes
 from App.modules.rag.presentation import schemas
 from evaluation.benchmark_legal_verifier import CORPUS
 from evaluation.gold_framework import read

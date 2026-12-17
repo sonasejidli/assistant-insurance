@@ -306,7 +306,7 @@ def replay(run, dataset, reviews=None):
 
 
 def capture_archived(args, dataset):
-    from App.modules.rag.module import current_retriever, question_routes
+    from evaluation.application import current_retriever, question_routes, terminology
     from App.modules.rag.infrastructure.config import settings
     from App.modules.rag.infrastructure.retrieval import bm25, embeddings, text_retriever
     from App.modules.rag.presentation import schemas
@@ -329,7 +329,8 @@ def capture_archived(args, dataset):
     retriever = text_retriever.TextRetriever.__new__(text_retriever.TextRetriever)
     retriever.settings = settings.retrieval_settings()
     retriever.chunks, retriever.documents, retriever.vector_index = chunks, documents, archive
-    retriever.bm25 = bm25.RetrievalBM25.from_chunks(chunks)
+    retriever.terminology = terminology
+    retriever.bm25 = bm25.RetrievalBM25.from_chunks(chunks, terminology)
     retriever.graph = retriever._build_graph()
     # No ASGI lifespan or Qdrant client is started by the isolated runner.
     current_retriever.value = retriever

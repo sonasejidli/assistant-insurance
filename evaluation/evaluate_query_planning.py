@@ -15,7 +15,7 @@ from App.modules.rag.domain.language import lexical
 from App.modules.rag.domain.legal import passages
 from App.modules.rag.domain.query.resolution import resolve_query
 from App.modules.rag.infrastructure.retrieval import bm25, embeddings, text_retriever
-from App.modules.rag.module import query_planner
+from evaluation.application import query_planner, terminology
 from evaluation.evaluate_real_insurance import chunk_id, quality, read_archives, validate_dataset, verify_archives
 
 
@@ -43,7 +43,8 @@ class ArchivedRetriever(text_retriever.TextRetriever):
     def __init__(self, chunks, index, rerank):
         self.chunks, self.vector_index = chunks, index
         self.settings = RetrievalSettings(bm25_weight=.7, vector_weight=.3, rerank_top_k=50)
-        self.bm25 = bm25.RetrievalBM25.from_chunks(chunks)
+        self.terminology = terminology
+        self.bm25 = bm25.RetrievalBM25.from_chunks(chunks, terminology)
         self.rerank = rerank
 
     def search(self, resolution, *, k, filters):
@@ -66,7 +67,7 @@ def evaluate(retriever, cases, configurations):
     rows = []
     generate = query_planner.generated_queries
     for case in cases:
-        resolution = resolve_query(case["query"], case["history"], direct_article=bool(lexical.article_number(case["query"])))
+        resolution = resolve_query(case["query"], case["history"], terminology, direct_article=bool(lexical.article_number(case["query"])))
         plan = query_planner.plan_query(resolution, "az", forced=True)
         grades = {e["parent_passage_id"]: e["relevance"] for e in case["evidence"]}
         row = {"id": case["id"], "category": case["category"], "intent": plan.intent,

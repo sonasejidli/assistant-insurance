@@ -10,7 +10,7 @@ from App.modules.rag.application.services.evidence import assemble_evidence
 from App.modules.rag.domain.answers import claims
 from App.modules.rag.domain.legal import evidence
 from App.modules.rag.infrastructure.llm import openrouter
-from App.modules.rag.module import legal_answers
+from evaluation.application import legal_answers
 from tests.support import clause, indexed, SOURCE
 
 

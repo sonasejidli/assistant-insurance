@@ -3,8 +3,9 @@ import unittest
 
 from App.modules.rag.domain.language import lexical
 from App.modules.rag.domain.language.azerbaijani import LEMMATIZER, normalize_az
-from App.modules.rag.domain.language.terminology import InsuranceTerminology, TERMINOLOGY
+from App.modules.rag.domain.language.terminology import InsuranceTerminology
 from App.modules.rag.domain.query import intent
+from tests.support import TERMINOLOGY
 
 
 class LexicalTests(unittest.TestCase):
@@ -15,7 +16,7 @@ class LexicalTests(unittest.TestCase):
             ("insured person", "sığorta olunan", "sığortalı"),
             ("beneficiary", "faydalanan şəxs", "sığortaçı"),
         ):
-            expanded = lexical.expand_query(term)
+            expanded = lexical.expand_query(term, TERMINOLOGY)
             self.assertIn(expected, expanded)
             self.assertNotIn(unrelated, expanded)
 
@@ -33,9 +34,9 @@ class LexicalTests(unittest.TestCase):
         for question, passage, concept in cases:
             with self.subTest(question=question):
                 token = lexical.concept_token(concept)
-                self.assertIn(token, lexical.lexical_query(question)[0])
-                self.assertIn(token, lexical.lexical_tokens(passage))
-                self.assertEqual(intent.classify_intent_rule(question), "insurance_question")
+                self.assertIn(token, lexical.lexical_query(question, TERMINOLOGY)[0])
+                self.assertIn(token, lexical.lexical_tokens(passage, TERMINOLOGY.direct_concepts(passage)))
+                self.assertEqual(intent.classify_intent_rule(question, TERMINOLOGY), "insurance_question")
 
     def test_contextual_terminology_keeps_legal_concepts_distinct(self):
         cases = {
@@ -61,13 +62,13 @@ class LexicalTests(unittest.TestCase):
 
     def test_salary_calculation_expansion_preserves_conditions_and_amounts(self):
         question = "2026-cı ildə maaşım 8 500,50 manatdırsa, haqq hesablanmasında həddin təsiri nədir?"
-        expanded = lexical.expand_query(question)
+        expanded = lexical.expand_query(question, TERMINOLOGY)
         self.assertTrue(expanded.startswith(question + " "))
         for term in ("əməkhaqqı", "sığorta haqqı", "hesablanma qaydası", "tarif", "hədd", "sığorta məbləği"):
             self.assertIn(term, expanded)
         self.assertNotIn("tibbi sığorta", expanded)
         self.assertNotIn("sığorta ödənişi", expanded)
-        self.assertEqual(intent.classify_intent_rule(question), "insurance_question")
+        self.assertEqual(intent.classify_intent_rule(question, TERMINOLOGY), "insurance_question")
 
     def test_terminology_can_load_a_new_concept_from_configuration(self):
         configuration = json.loads("""{

@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from decimal import Decimal
 import logging
 
 from App.modules.rag.application.capture import current, decision, record
@@ -9,16 +10,16 @@ from App.modules.rag.application.options import AnswerOptions
 from App.modules.rag.application.ports import DraftModel, FailureReporter, LegalCatalogs, Retriever, RetrieverProvider
 from App.modules.rag.application.services.evidence import assemble_evidence, surrounding_evidence
 from App.modules.rag.application.services.free_text_answers import AnswerFormatError
-from App.modules.rag.application.services.query_planning import QueryPlanner, resolve_request
+from App.modules.rag.application.services.query_planning import QueryPlanner
 from App.modules.rag.application.services.release_gate import ReleaseGate
 from App.modules.rag.application.services.structured_answers import LegalAnswer, abstention, canonical_references
 from App.modules.rag.application.tracing import RequestTracer, event
-from App.modules.rag.domain.answers import retrieved_sources, templates
+from App.modules.rag.domain.answers import retrieved_sources
 from App.modules.rag.domain.answers.citations import NOT_FOUND, PARTIAL_PREFIX, cited_indexes, format_answer
 from App.modules.rag.domain.answers.limits import extract_limits
 from App.modules.rag.domain.answers.recovery import answer_recovery
 from App.modules.rag.domain.answers.salary import HEALTH_SALARY_CLAUSE, salary_health_answer, salary_insurance_request
-from App.modules.rag.domain.answers.templates import limited_answer
+from App.modules.rag.domain.answers.templates import ReplyTemplates
 from App.modules.rag.domain.language.detection import detect_language
 from App.modules.rag.domain.language.lexical import article_numbers
 from App.modules.rag.domain.legal import source_authority
@@ -58,7 +59,7 @@ class Turn:
     plan: QueryPlan
     timeline: dict | None
     experiments: dict[str, bool] = field(default_factory=dict)
-    salary_request: tuple | None = None
+    salary_request: tuple[Decimal, bool] | None = None
     hits: list[dict] = field(default_factory=list)
     comparison_groups: list[list[dict]] = field(default_factory=list)
     associations: dict = field(default_factory=dict)
@@ -81,7 +82,7 @@ class AskQuestion:
     def __init__(self, *, options: AnswerOptions, planner: QueryPlanner, answer_question: Callable[..., str],
                  generate_legal_answer: Callable[..., tuple[str, LegalAnswer]], draft_model: DraftModel,
                  catalogs: LegalCatalogs, report_failure: FailureReporter, tracer: RequestTracer, release_gate: ReleaseGate,
-                 retriever: RetrieverProvider):
+                 retriever: RetrieverProvider, templates: ReplyTemplates):
         self.options = options
         self.planner = planner
         self.answer_question = answer_question
@@ -92,19 +93,22 @@ class AskQuestion:
         self.tracer = tracer
         self.release_gate = release_gate
         self.retriever = retriever
+        self.templates = templates
 
     def __call__(self, command: AskCommand, *, client_request_id: str | None = None) -> dict:
-        retriever = self.retriever()
-        return self.release_gate.enforce(command, getattr(retriever, "documents", []), lambda: self.tracer.run(
-            "ask", lambda: self.answer(command, retriever), client_request_id=client_request_id,
+        return self.release_gate.enforce(command, self._documents, lambda: self.tracer.run(
+            "ask", lambda: self.answer(command), client_request_id=client_request_id,
         ))
 
-    def answer(self, command: AskCommand, retriever: Retriever) -> dict:
+    def _documents(self) -> list[dict]:
+        return getattr(self.retriever(), "documents", [])
+
+    def answer(self, command: AskCommand) -> dict:
         turn = self._open_turn(command)
         if (reply := self._reply_without_evidence(turn)) is not None:
             return reply
         try:
-            ranking_limit = self._retrieve(turn, retriever)
+            ranking_limit = self._retrieve(turn, self.retriever())
         except InvalidRequest:
             raise
         except Exception as exc:
@@ -115,7 +119,7 @@ class AskQuestion:
         self._record_retrieval(turn, ranking_limit)
         if not turn.hits:
             return self._no_evidence(turn)
-        turn.documents = getattr(retriever, "documents", [])
+        turn.documents = self._documents()
         self._assemble(turn)
         try:
             answer, structured = self._generate(turn)
@@ -132,8 +136,8 @@ class AskQuestion:
         return self._present(turn, answer, structured)
 
     def clarification(self, language: str, answer: str | None = None) -> dict:
-        answer = answer or templates.get_clarification(language)
-        structured = (abstention(language).model_copy(update={"answer": answer}).model_dump(exclude={"answer"})
+        answer = answer or self.templates.get_clarification(language)
+        structured = (abstention(language, self.templates).model_copy(update={"answer": answer}).model_dump(exclude={"answer"})
                       if self.options.structured_answers else {})
         return {"answer": answer, "sources": [], "warnings": [], "disclaimer": "", **structured,
                 "limits": [], "previews": [], "related_articles": [], "quick_replies": [],
@@ -155,7 +159,7 @@ class AskQuestion:
         timeline = self._timeline(command, text, filters) if authority_enabled else None
         force_insurance = command.mode != "question" or bool(filters or command.article or command.compare_laws)
         requested_articles = [command.article] if command.article else article_numbers(text)
-        resolution = resolve_request(text, command.history, direct_article=bool(requested_articles))
+        resolution = self.planner.resolve_request(text, command.history, direct_article=bool(requested_articles))
         plan = self.planner.plan_query(resolution, language, forced=force_insurance, direct=bool(requested_articles),
                                        **({"preserve_explicit_parts": True} if release_enabled else {}))
         if current.get() is not None:
@@ -184,19 +188,19 @@ class AskQuestion:
         empty = {"sources": [], "warnings": [], "disclaimer": "", "limits": [], "previews": [], "related_articles": []}
         if plan.intent == "ambiguous_question":
             decision(None, "clarification")
-            return self.clarification(language, follow_up_clarification(turn.resolution.original, language))
+            return self.clarification(language, follow_up_clarification(turn.resolution.original, language, self.templates))
         if intent := plan.social_response:
             decision(None, "social_response")
-            opening = templates.get_opening(language)
-            answer = opening["greeting"] if intent == "greeting" else templates.get_intent_template(language, intent)
+            opening = self.templates.get_opening(language)
+            answer = opening["greeting"] if intent == "greeting" else self.templates.get_intent_template(language, intent)
             follow_up = [opening["follow_up"]] if intent == "greeting" else []
             return {"answer": answer, **empty, "quick_replies": [],
                     "intent": "general_conversation" if intent == "conversation" else intent,
                     "follow_up_messages": follow_up, "language": language}
         if plan.intent == "out_of_scope":
             decision(None, "out_of_scope")
-            return {"answer": templates.get_intent_template(language, "out_of_scope"), **empty,
-                    "quick_replies": templates.get_examples(language)[:2], "intent": plan.intent, "language": language}
+            return {"answer": self.templates.get_intent_template(language, "out_of_scope"), **empty,
+                    "quick_replies": self.templates.get_examples(language)[:2], "intent": plan.intent, "language": language}
         if len(turn.text) < 3:
             raise InvalidRequest("Please enter a question of at least 3 characters.")
         if len(turn.requested_articles) > 50:
@@ -268,13 +272,13 @@ class AskQuestion:
         decision("NOT_FOUND", "no_usable_retrieval")
         event("empty_retrieval")
         log.info("Answer evidence: retrieval returned no usable passages")
-        reply = {"answer": limited_answer(turn.language), "sources": [], "warnings": [],
+        reply = {"answer": self.templates.limited_answer(turn.language), "sources": [], "warnings": [],
                  "answer_mode": "NOT_FOUND", "evidence_status": "insufficient"}
         if self.options.structured_answers:
-            reply.update(abstention(turn.language).model_dump(exclude={"answer"}))
+            reply.update(abstention(turn.language, self.templates).model_dump(exclude={"answer"}))
         if turn.timeline is not None:
             reply["source_authority"] = source_authority.annotate([], [], [], turn.timeline, self.catalogs.source_authority())
-        reply.update(disclaimer=templates.get_disclaimer_footer(turn.language), limits=[], previews=[], related_articles=[])
+        reply.update(disclaimer=self.templates.get_disclaimer_footer(turn.language), limits=[], previews=[], related_articles=[])
         return reply
 
     def _assemble(self, turn: Turn) -> None:
@@ -306,10 +310,10 @@ class AskQuestion:
             hits = surrounding_evidence(hits, turn.documents)
         turn.hits = hits
         if current.get() is not None:
-            by_item = turn.package and (turn.structured_generation or options.legal_multipart_coverage)
+            package = turn.package if turn.structured_generation or options.legal_multipart_coverage else None
             record(assembled_evidence=[
                 {"passage_id": passage_id(hit), "text": hit["text"],
-                 "parts": sorted(turn.package.items[i]["subquestions"] if by_item
+                 "parts": sorted(package.items[i]["subquestions"] if package
                                  else turn.associations.get(passage_key(hit), ()))}
                 for i, hit in enumerate(hits)
             ])
@@ -320,7 +324,7 @@ class AskQuestion:
         command, package, parts = turn.command, turn.package, turn.parts
         if turn.salary_request is not None:
             record(generation_path="deterministic_calculation")
-            return self._calculate_salary_contribution(turn)
+            return self._calculate_salary_contribution(turn, *turn.salary_request)
         if turn.authority is not None or turn.structured_generation or (package and package.conflicts):
             record(generation_path="structured")
             checked = turn.authority is not None or self.draft_model.enabled()
@@ -338,17 +342,16 @@ class AskQuestion:
         return self.answer_question(turn.resolution.original, turn.hits, language=turn.language, mode=command.mode,
                                     history=list(turn.resolution.context), **part_options), None
 
-    def _calculate_salary_contribution(self, turn: Turn) -> tuple[str, LegalAnswer | None]:
+    def _calculate_salary_contribution(self, turn: Turn, salary: Decimal, explicit_health: bool) -> tuple[str, LegalAnswer | None]:
         if turn.authority is not None and not turn.authority["sources"][0]["eligible_normative"]:
             answer = NOT_FOUND
         else:
-            answer = salary_health_answer(*turn.salary_request, turn.hits[0]["text"]) or NOT_FOUND
+            answer = salary_health_answer(salary, explicit_health, turn.hits[0]["text"]) or NOT_FOUND
         if not self.options.structured_answers:
             return answer, None
-        items = turn.package.items
-        if answer == NOT_FOUND or not items[0]["passage_id"] or not items[0]["document_id"]:
-            return NOT_FOUND, abstention(turn.language)
-        explicit_health = turn.salary_request[1]
+        items = turn.package.items if turn.package else []
+        if answer == NOT_FOUND or not items or not items[0]["passage_id"] or not items[0]["document_id"]:
+            return NOT_FOUND, abstention(turn.language, self.templates)
         return answer, LegalAnswer(
             answer=answer, references=canonical_references(items[:1]),
             limitations=[] if explicit_health else ["Hesablama yalnız icbari tibbi sığortaya aiddir."],
@@ -360,7 +363,7 @@ class AskQuestion:
 
     def _present(self, turn: Turn, answer: str, structured: LegalAnswer | None) -> dict:
         package, hits, parts = turn.package, turn.hits, turn.parts
-        result = format_answer(answer, hits, turn.language,
+        result = format_answer(answer, hits, turn.language, templates=self.templates,
                                max_sources=8 if package and package.required_part_passages else 6 if len(parts) > 1 else 3)
         if turn.release_enabled:
             record(release_rendered=answer)
@@ -375,20 +378,20 @@ class AskQuestion:
             result = {"answer": NOT_FOUND, "sources": [], "warnings": []}
             indexes = []
         result["limits"] = extract_limits([hits[index] for index in indexes])
-        result["disclaimer"] = templates.get_disclaimer_footer(turn.language)
+        result["disclaimer"] = self.templates.get_disclaimer_footer(turn.language)
         result["previews"] = []
         result["related_articles"] = []
         self._link_sources(turn, result, indexes)
         if result["answer"] == NOT_FOUND:
             decision("NOT_FOUND", "insufficient_evidence")
-            result["answer"] = limited_answer(turn.language)
+            result["answer"] = self.templates.limited_answer(turn.language)
             result.update(answer_mode="NOT_FOUND", evidence_status="insufficient")
             event("insufficient_evidence")
         else:
             partial = answer.startswith(PARTIAL_PREFIX) or (structured and structured.evidence_status == "partial")
             decision("PARTIAL" if partial else "FULL", "accepted_answer")
         if package:
-            self._describe_evidence(turn, result, structured)
+            self._describe_evidence(turn, package, result, structured)
         if structured:
             self._describe_structured(result, structured)
         if current.get() is not None:
@@ -440,8 +443,8 @@ class AskQuestion:
                         result["related_articles"].append(related)
 
     @staticmethod
-    def _describe_evidence(turn: Turn, result: dict, structured: LegalAnswer | None) -> None:
-        package, parts = turn.package, turn.parts
+    def _describe_evidence(turn: Turn, package: EvidencePackage, result: dict, structured: LegalAnswer | None) -> None:
+        parts = turn.parts
         for link in package.relationships:
             target = next(item for item in package.items if item["passage_id"] == link["included_target_passage_id"])
             related = {"article": link["referenced_article_id"], "doc": target["document_reference"], "url": target["source_url"]}

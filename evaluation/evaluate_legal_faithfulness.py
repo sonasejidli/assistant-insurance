@@ -7,7 +7,7 @@ from pathlib import Path
 from App.modules.rag.application.services.structured_answers import Claim
 from App.modules.rag.domain.answers.claims import claim_is_bound
 from App.modules.rag.infrastructure.persistence.corpus import load_chunks
-from App.modules.rag.module import legal_answers
+from evaluation.application import legal_answers
 
 
 def main():

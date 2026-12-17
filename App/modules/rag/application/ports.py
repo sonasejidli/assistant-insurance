@@ -1,6 +1,6 @@
 """Interfaces the use cases need. Infrastructure implements them."""
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
@@ -68,15 +68,27 @@ class VectorIndex(Protocol):
 
 
 class PreparedIndex(VectorIndex, Protocol):
-    collection: str
-    index_by_id: dict[str, int]
-    embedding_fingerprint: str
+    @property
+    def collection(self) -> str: ...
+
+    @property
+    def index_by_id(self) -> Mapping[str, int]: ...
+
+    @property
+    def embedding_fingerprint(self) -> str: ...
+
+
+class Scores(Protocol):
+    """One score per passage. A list or a NumPy array will do."""
+
+    def __getitem__(self, index: int, /) -> float: ...
 
 
 class LexicalIndex(Protocol):
-    doc_freqs: Sequence[dict[str, int]]
+    @property
+    def doc_freqs(self) -> Sequence[Mapping[str, int]]: ...
 
-    def get_scores(self, query: list[str]) -> Sequence[float]: ...
+    def get_scores(self, query: list[str]) -> Scores: ...
 
 
 class Cache(Protocol):
@@ -90,7 +102,9 @@ class Cache(Protocol):
 
 
 class SearchPipeline(Protocol):
-    def invoke(self, state: dict, config: dict | None = None) -> dict: ...
+    """Runs the retrieval steps on a state and returns the completed state."""
+
+    def invoke(self, state: dict[str, Any], /) -> dict[str, Any]: ...
 
 
 class Retriever(Protocol):
@@ -102,13 +116,16 @@ class Retriever(Protocol):
     def lookup_article(self, number: str, filters: dict | None = None) -> list[dict]: ...
 
 
-# Returns the retriever opened at startup. Use cases ask for it on every request.
+# Returns the open retriever and raises an error when there is none. Use cases ask for it on every request.
 RetrieverProvider = Callable[[], Retriever]
 
 
 class PreparedRetriever(Protocol):
-    documents: list[dict]
-    vector_index: PreparedIndex
+    @property
+    def documents(self) -> list[dict]: ...
+
+    @property
+    def vector_index(self) -> PreparedIndex: ...
 
 
 class DocumentFiles(Protocol):

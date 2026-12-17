@@ -3,8 +3,9 @@
 from dataclasses import dataclass, field
 
 from App.modules.rag.application.ports import RetrieverProvider
-from App.modules.rag.application.services.query_planning import QueryPlanner, resolve_request
+from App.modules.rag.application.services.query_planning import QueryPlanner
 from App.modules.rag.application.tracing import RequestTracer, event
+from App.modules.rag.domain.answers.templates import ReplyTemplates
 from App.modules.rag.domain.language.detection import detect_language
 from App.modules.rag.domain.language.lexical import article_number
 from App.modules.rag.domain.query.resolution import follow_up_clarification
@@ -22,10 +23,12 @@ class SearchCommand:
 
 
 class SearchDocuments:
-    def __init__(self, planner: QueryPlanner, tracer: RequestTracer, retriever: RetrieverProvider):
+    def __init__(self, planner: QueryPlanner, tracer: RequestTracer, retriever: RetrieverProvider,
+                 templates: ReplyTemplates):
         self.planner = planner
         self.tracer = tracer
         self.retriever = retriever
+        self.templates = templates
 
     def __call__(self, command: SearchCommand, *, client_request_id: str | None = None) -> dict:
         return self.tracer.run("search_documents", lambda: self.search(command), client_request_id=client_request_id)
@@ -35,11 +38,11 @@ class SearchDocuments:
         if len(text) < 3:
             raise InvalidRequest("Please enter a question of at least 3 characters.")
         direct = bool(command.article or article_number(text))
-        resolution = resolve_request(text, command.history, direct_article=direct)
+        resolution = self.planner.resolve_request(text, command.history, direct_article=direct)
         if resolution.standalone is None:
             language = detect_language(text) if command.language == "auto" else command.language
             return {"hits": [], "match_type": "clarification", "score": None, "intent": "clarification",
-                    "answer": follow_up_clarification(resolution.original, language), "language": language}
+                    "answer": follow_up_clarification(resolution.original, language, self.templates), "language": language}
         try:
             retriever = self.retriever()
             experiments = self.planner.query_experiments()

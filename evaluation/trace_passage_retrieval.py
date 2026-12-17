@@ -14,7 +14,7 @@ from App.modules.rag.domain.query.resolution import resolve_query
 from App.modules.rag.infrastructure.persistence.corpus import load_documents
 from App.modules.rag.infrastructure.retrieval import embeddings
 from App.modules.rag.infrastructure.retrieval.bm25 import RetrievalBM25
-from App.modules.rag.module import query_planner
+from evaluation.application import query_planner, terminology
 from evaluation.evaluate_bge_reranking import shortlist
 from evaluation.evaluate_platform import RankingRetriever, diagnostic_cases, read, write
 from evaluation.evaluate_real_insurance import FrozenIndex, chunk_id, read_archives, validate_dataset, verify_archives
@@ -47,7 +47,7 @@ def build_index(base, staged):
 
 def trace(retriever, documents, probe, *, scoped=False, rerank=True, provision=False):
     query, target, article, phrase = probe
-    q = resolve_query(query, [])
+    q = resolve_query(query, [], terminology)
     clause = "883.1" if article else "2.2"
     matching = {i for i, chunk in enumerate(retriever.chunks) if chunk["doc"] == target and chunk["metadata"].get("clause") == clause
                 and (article is None or chunk["metadata"].get("article") == article)
@@ -103,10 +103,10 @@ def main():
     staged = [hit for doc in staged_docs for hit in doc["chunks"]]
     if args.lexical_only:
         chunks = [*base, *staged]
-        bm25 = RetrievalBM25.from_chunks(chunks)
+        bm25 = RetrievalBM25.from_chunks(chunks, terminology)
         result = []
         for query, target, article, phrase in (SOURCE_PROBES[0], SOURCE_PROBES[3]):
-            tokens = lexical.lexical_query(query)[0]
+            tokens = lexical.lexical_query(query, terminology)[0]
             scores = bm25.get_scores(tokens)
             order = sorted(range(len(chunks)), key=lambda index: -scores[index])
             rows = []

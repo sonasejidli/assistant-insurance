@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from importlib.metadata import version
 from pathlib import Path
+from threading import Lock
+from typing import Any, cast
 
 import numpy as np
 from huggingface_hub import hf_hub_download
@@ -21,6 +23,7 @@ from App.modules.rag.infrastructure.config.settings import (
 
 _model: SentenceTransformer | None = None
 _model_revision: str | None = None
+_model_lock = Lock()
 NORMALIZE_EMBEDDINGS = True
 ENCODE_PRECISION = "float32"
 CHUNKING_VERSION = 1
@@ -46,25 +49,26 @@ class PassageInput:
  
 def get_model() -> SentenceTransformer:
     global _model, _model_revision
-    if _model is None:  # lazy: nothing is loaded at import time
-        directory = Path(EMBED_MODEL)
-        if directory.is_dir():
-            digest = hashlib.sha256()
-            for file in sorted(path for path in directory.rglob("*") if path.is_file()):
-                with file.open("rb") as stream:
-                    digest.update(json.dumps([file.relative_to(directory).as_posix(),
-                                              hashlib.file_digest(stream, "sha256").hexdigest()]).encode("utf-8"))
-            revision = "sha256:" + digest.hexdigest()
-            model = SentenceTransformer(EMBED_MODEL)
-        else:
-            config = Path(hf_hub_download(EMBED_MODEL, "config.json", revision=EMBED_MODEL_REVISION))
-            revision = config.parent.name
-            if config.parent.parent.name != "snapshots" or not re.fullmatch(r"[a-f0-9]{40}", revision):
-                raise RuntimeError("Could not resolve the embedding model to an immutable Hub snapshot")
-            model = SentenceTransformer(EMBED_MODEL, revision=revision)
-        _model_revision = revision
-        _model = model
-    return _model
+    with _model_lock:  # a second thread waits for the model instead of loading it again
+        if _model is None:  # lazy: nothing is loaded at import time
+            directory = Path(EMBED_MODEL)
+            if directory.is_dir():
+                digest = hashlib.sha256()
+                for file in sorted(path for path in directory.rglob("*") if path.is_file()):
+                    with file.open("rb") as stream:
+                        digest.update(json.dumps([file.relative_to(directory).as_posix(),
+                                                  hashlib.file_digest(stream, "sha256").hexdigest()]).encode("utf-8"))
+                revision = "sha256:" + digest.hexdigest()
+                model = SentenceTransformer(EMBED_MODEL)
+            else:
+                config = Path(hf_hub_download(EMBED_MODEL, "config.json", revision=EMBED_MODEL_REVISION))
+                revision = config.parent.name
+                if config.parent.parent.name != "snapshots" or not re.fullmatch(r"[a-f0-9]{40}", revision):
+                    raise RuntimeError("Could not resolve the embedding model to an immutable Hub snapshot")
+                model = SentenceTransformer(EMBED_MODEL, revision=revision)
+            _model_revision = revision
+            _model = model
+        return _model
 
 
 def input_prefix(model, kind: str) -> str:
@@ -106,7 +110,7 @@ def embedding_configuration() -> dict:
             "padding_side": tokenizer.padding_side, "special_tokens": tokenizer.special_tokens_map,
         },
         "dimensions": dimensions,
-        "pooling": [{"class": type(module).__name__, "configuration": module.get_config_dict()}
+        "pooling": [{"class": type(module).__name__, "configuration": cast(Any, module).get_config_dict()}
                     for module in model.children() if hasattr(module, "pooling_output_dimension")],
         "max_input_tokens": input_limit(model),
         "prefixes": {kind: input_prefix(model, kind) for kind in ("query", "passage")},

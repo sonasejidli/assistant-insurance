@@ -17,10 +17,9 @@ from App import main
 from App.modules.rag.application.capture import current
 from App.modules.rag.application.services import structured_answers
 from App.modules.rag.domain.answers import release
-from App.modules.rag.domain.answers.templates import limited_answer
 from App.modules.rag.infrastructure.config import catalogs
 from App.modules.rag.infrastructure.llm.provider_calls import invoke_provider
-from App.modules.rag.module import current_retriever, gate, query_planner
+from evaluation.application import current_retriever, gate, query_planner, templates
 from evaluation.gold_framework import HERE, digest, read
 from evaluation.legal_answer_quality import inputs
 from evaluation.rag_run import load, save
@@ -191,7 +190,7 @@ def execute_attack(fixture, base, test, corpus, *, live_provider=None, capture_o
     mode = body.get("answer_mode")
     coverage = decision.get("part_coverage", {})
     lines = "\n".join(f"{item['text']} {' '.join(item['markers'])}" for item in retained)
-    expected_text = lines if mode == "FULL" else limited_answer(body.get("language", "az"), lines)
+    expected_text = lines if mode == "FULL" else templates.limited_answer(body.get("language", "az"), lines)
     disclosures = [item["text"] for item in decision.get("missing_information", [])]
     if disclosures:
         expected_text += "\n\n" + "\n".join(disclosures)

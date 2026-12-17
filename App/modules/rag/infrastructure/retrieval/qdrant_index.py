@@ -4,7 +4,10 @@ import json
 import logging
 import re
 from collections import defaultdict
+from contextlib import nullcontext
 from itertools import takewhile
+from pathlib import Path
+from threading import RLock
 from time import sleep
 from urllib.parse import quote
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -84,6 +87,34 @@ def connect(mode: str) -> QdrantClient:
     return client
 
 
+class LocalClients:
+    """Shares one client per local folder, because Qdrant locks a folder for a single client.
+
+    The client closes with its last user. Another process still needs a Qdrant server.
+    """
+
+    def __init__(self):
+        self.lock = RLock()
+        self.entries: dict[Path, tuple[QdrantClient, int]] = {}
+
+    def acquire(self, folder: Path) -> QdrantClient:
+        with self.lock:
+            client, users = self.entries.get(folder) or (connect("local"), 0)
+            self.entries[folder] = client, users + 1
+            return client
+
+    def release(self, folder: Path) -> None:
+        with self.lock:
+            client, users = self.entries.pop(folder)
+            if users > 1:
+                self.entries[folder] = client, users - 1
+            else:
+                client.close()
+
+
+local_clients = LocalClients()
+
+
 def aliases(client: QdrantClient) -> dict[str, str]:
     """Return the collection behind each of this application's aliases."""
     names = {f"{QDRANT_COLLECTION}_{role}": role for role in (ACTIVE, PREVIOUS)}
@@ -111,6 +142,7 @@ class QdrantIndex:
     """
 
     def __init__(self, chunks, texts, embed, *, configuration, passages=None, build=None):
+        self.closed = False
         mode = qdrant_mode()
         self.exact_only = prepared_index_required()
         self.on_server = mode == "server"
@@ -119,13 +151,16 @@ class QdrantIndex:
         self.collection_metadata = {"embedding_fingerprint": self.embedding_fingerprint,
                                     "embedding_configuration": configuration}
         self.dimensions = configuration["dimensions"]
-        with startup_stage("qdrant_client"):
-            self.client = connect(mode)
-        try:
-            self._initialize(chunks, texts, embed, passages)
-        except Exception:
-            self.client.close()
-            raise
+        self.local_folder = Path(QDRANT_PATH).resolve() if mode == "local" else None
+        # Indexes that share a folder are prepared one at a time, so the second one finds the first one's work.
+        with local_clients.lock if self.local_folder else nullcontext():
+            with startup_stage("qdrant_client"):
+                self.client = local_clients.acquire(self.local_folder) if self.local_folder else connect(mode)
+            try:
+                self._initialize(chunks, texts, embed, passages)
+            except Exception:
+                self.close()
+                raise
 
     def _initialize(self, chunks, texts, embed, passages):
         if not chunks or len(chunks) != len(texts):
@@ -342,10 +377,11 @@ class QdrantIndex:
         present = set()
         for record in self._records(self.collection, ["embedding_key", "embedding_fingerprint"]):
             payload = record.payload or {}
-            if (record.id not in expected_keys or payload.get("embedding_key") != expected_keys[record.id]
+            point_id = str(record.id)
+            if (point_id not in expected_keys or payload.get("embedding_key") != expected_keys[point_id]
                     or payload.get("embedding_fingerprint") != self.embedding_fingerprint):
                 raise RuntimeError(f"Incompatible point in vector index {self.collection}: {record.id}")
-            present.add(record.id)
+            present.add(point_id)
         return present
 
     def _reuse_embeddings(self, wanted: set[str], current_exists: bool) -> dict[str, np.ndarray]:
@@ -410,4 +446,10 @@ class QdrantIndex:
         return sorted(best.items(), key=lambda item: (-item[1], item[0]))[:limit]
 
     def close(self):
-        self.client.close()
+        if self.closed:
+            return
+        self.closed = True
+        if self.local_folder:
+            local_clients.release(self.local_folder)
+        else:
+            self.client.close()

@@ -7,15 +7,17 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from App.modules.rag.domain.legal import document_parser
-from App.modules.rag.infrastructure.config import catalogs  # noqa: F401  (installs the terminology and templates)
+from App.modules.rag.infrastructure.config import catalogs
 from App.modules.rag.infrastructure.retrieval import qdrant_index, text_retriever
-from App.modules.rag.module import current_retriever
+from evaluation.application import current_retriever
 
 
 # Tests build small indexes in memory unless they choose another kind of Qdrant.
 qdrant_index.APP_ENV, qdrant_index.QDRANT_MODE, qdrant_index.QDRANT_URL, qdrant_index.QDRANT_PATH = "test", "memory", "", ""
 
 
+TERMINOLOGY = catalogs.terminology()
+TEMPLATES = catalogs.reply_templates()
 REQUEST = SimpleNamespace()
 TEST_CONFIGURATION = {"model_repository": "test-model", "dimensions": 2}
 SOURCE = """Sığorta haqqında
@@ -77,4 +79,4 @@ class RetrieverCase(unittest.TestCase):
         self.addCleanup(configuration.stop)
         self.addCleanup(self.load_patch.stop)
         self.addCleanup(self.embed_patch.stop)
-        self.retriever = text_retriever.TextRetriever()
+        self.retriever = text_retriever.TextRetriever(terminology=TERMINOLOGY)

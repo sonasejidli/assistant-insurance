@@ -11,7 +11,7 @@ import torch
 from App.modules.rag.application.services import evidence
 from App.modules.rag.domain.legal.documents import link_references
 from App.modules.rag.domain.query.resolution import resolve_query
-from App.modules.rag.module import query_planner
+from evaluation.application import query_planner, terminology
 from evaluation.evaluate_bge_reranking import shortlist
 from evaluation.evaluate_platform import RankingRetriever, diagnostic_cases, read, write
 from evaluation.evaluate_query_planning import ArchivedRetriever
@@ -35,7 +35,7 @@ def run_cases(retriever, documents, cases):
         report = {"id": case["id"], "requirements": case["part_parents"], "variants": {}}
         for enabled in (False, True):
             retriever.multipart_coverage = enabled
-            plan = query_planner.plan_query(resolve_query(case["query"], []), "az", forced=True, provision=True)
+            plan = query_planner.plan_query(resolve_query(case["query"], [], terminology), "az", forced=True, provision=True)
             expected = {f"Q{i}": set(ids) for i, ids in enumerate(case["part_parents"], 1)}
             parts = {part.id: part.question for part in plan.parts}
             trace = defaultdict(dict)

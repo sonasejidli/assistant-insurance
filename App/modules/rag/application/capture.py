@@ -1,17 +1,20 @@
 """Request-local record of how an answer was produced. The release gate and offline evaluations read it."""
 
+from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
+from typing import Any
 
 
-current = ContextVar("evaluation_capture", default=None)
-resources = ContextVar("evaluation_resources", default=None)
+current: ContextVar[dict[str, Any] | None] = ContextVar("evaluation_capture", default=None)
+# Set together with `current`, so only code that found a capture may ask for it.
+resources: ContextVar[dict[str, Any]] = ContextVar("evaluation_resources")
 
 
 @contextmanager
-def recording(provider_timeout_ms=None, retry_policy=None):
-    row = {"stages": [], "branches": [], "generation_attempts": []}
+def recording(provider_timeout_ms=None, retry_policy=None) -> Iterator[dict[str, Any]]:
+    row: dict[str, Any] = {"stages": [], "branches": [], "generation_attempts": []}
     if provider_timeout_ms is not None:
         row["provider_timeout_ms"] = provider_timeout_ms
     if retry_policy is not None:

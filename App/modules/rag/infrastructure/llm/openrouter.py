@@ -1,8 +1,11 @@
 """OpenRouter implementation of the language model port."""
 
+from typing import Any
+
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_openrouter import ChatOpenRouter
 from openrouter import OpenRouter
+from pydantic import SecretStr
 
 from App.modules.rag.application.ports import Chat, ModelProfile, ModelReply
 from App.modules.rag.infrastructure.config.settings import API_KEY, LLM_EXPANSION_TIMEOUT_MS, LLM_MODEL, LLM_STRUCTURED_TIMEOUT_MS
@@ -23,7 +26,7 @@ class OpenRouterModel:
         return bool(API_KEY and LLM_MODEL)
 
     def chat(self, profile: ModelProfile, *, max_tokens: int) -> Chat:
-        options = {}
+        options: dict[str, Any] = {}
         if profile == "answer":
             # Hidden reasoning counts toward max_tokens and can leave no room for the answer.
             options = {"reasoning": {"effort": "low"}, **provider_options(API_KEY)}
@@ -32,7 +35,7 @@ class OpenRouterModel:
             if client is None:
                 client = OpenRouter(api_key=API_KEY, timeout_ms=timeout, retry_config=None)
             options = {"client": client}
-        model = ChatOpenRouter(model=LLM_MODEL, api_key=API_KEY, temperature=0, max_tokens=max_tokens, **options)
+        model = ChatOpenRouter(model=LLM_MODEL, api_key=SecretStr(API_KEY), temperature=0, max_tokens=max_tokens, **options)
 
         def invoke(system, content, *, purpose, attempt=None):
             if system is None:

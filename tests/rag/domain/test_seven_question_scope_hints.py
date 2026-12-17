@@ -1,6 +1,7 @@
 import unittest
 
 from App.modules.rag.domain.query.intent import classify_intent_rule
+from tests.support import TERMINOLOGY
 
 
 class SevenQuestionScopeHintTests(unittest.TestCase):
@@ -18,7 +19,7 @@ class SevenQuestionScopeHintTests(unittest.TestCase):
         )
         for question in questions:
             with self.subTest(question=question):
-                self.assertEqual(classify_intent_rule(question), "insurance_question")
+                self.assertEqual(classify_intent_rule(question, TERMINOLOGY), "insurance_question")
 
     def test_nearby_subjects_without_a_benefit_or_insurance_signal(self):
         questions = (
@@ -32,4 +33,4 @@ class SevenQuestionScopeHintTests(unittest.TestCase):
         )
         for question in questions:
             with self.subTest(question=question):
-                self.assertIn(classify_intent_rule(question), {None, "out_of_scope"})
+                self.assertIn(classify_intent_rule(question, TERMINOLOGY), {None, "out_of_scope"})

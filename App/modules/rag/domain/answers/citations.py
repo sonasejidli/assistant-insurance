@@ -2,7 +2,7 @@
 
 import re
 
-from App.modules.rag.domain.answers.templates import limited_answer
+from App.modules.rag.domain.answers.templates import ReplyTemplates
 from App.modules.rag.domain.legal.passages import citation_for, citation_matches, usable_hits
 
 
@@ -57,7 +57,8 @@ def cited_sentences(answer: str, max_markers: int = 2) -> bool:
     return True
 
 
-def format_answer(answer: str, hits: list[dict], language: str = "az", *, max_sources: int = 3) -> dict:
+def format_answer(answer: str, hits: list[dict], language: str = "az", *, templates: ReplyTemplates,
+                  max_sources: int = 3) -> dict:
     if isinstance(answer, str) and answer.startswith(CLARIFY_PREFIX):
         if clarification := clarification_question(answer):
             return {"answer": clarification, "sources": [], "warnings": [], "intent": "clarification"}
@@ -69,7 +70,7 @@ def format_answer(answer: str, hits: list[dict], language: str = "az", *, max_so
     sources = [{"id": f"S{index + 1}", "document_number": index + 1,
                 **citation_for(hits[index]), "text": hits[index]["text"]} for index in sorted(indexes)]
     if answer.startswith(PARTIAL_PREFIX):
-        answer = limited_answer(language, answer.removeprefix(PARTIAL_PREFIX))
+        answer = templates.limited_answer(language, answer.removeprefix(PARTIAL_PREFIX))
     return {"answer": answer, "sources": sources, "warnings": []}
 
 

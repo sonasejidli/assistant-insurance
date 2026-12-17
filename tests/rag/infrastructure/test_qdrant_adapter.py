@@ -13,7 +13,7 @@ from qdrant_client.http.exceptions import ResponseHandlingException, UnexpectedR
 
 from App.modules.rag.infrastructure.retrieval import qdrant_index, text_retriever
 from App.modules.rag.infrastructure.retrieval.embeddings import PassageInput
-from tests.support import TEST_CONFIGURATION
+from tests.support import TERMINOLOGY, TEST_CONFIGURATION
 
 
 def corpus(count):
@@ -86,13 +86,13 @@ class ConnectionTests(AdapterCase):
         for mode, path, expected in (("", "/tmp/index", call(path="/tmp/index")), ("memory", "", call(":memory:"))):
             with self.subTest(mode=mode), patch.multiple(qdrant_index, QDRANT_MODE=mode, QDRANT_URL="", QDRANT_PATH=path):
                 self.constructor.reset_mock()
-                self.build(corpus(1))
+                self.build(corpus(1)).close()
                 self.assertEqual(self.constructor.call_args_list, [expected])
 
     def test_missing_url_stops_the_start_before_the_model_is_loaded(self):
         with (patch.multiple(qdrant_index, QDRANT_MODE="", QDRANT_URL=""),
               patch.object(text_retriever, "load_chunks") as load, self.assertRaisesRegex(ValueError, "QDRANT_URL is not set")):
-            text_retriever.TextRetriever()
+            text_retriever.TextRetriever(terminology=TERMINOLOGY)
         load.assert_not_called()
         self.constructor.assert_not_called()
 

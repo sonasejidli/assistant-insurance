@@ -72,7 +72,7 @@ def annotate(response, capture, question, language):
         "insufficient_evidence": "Tapılan pasajlar hüquqi nəticəni təsdiqləmək üçün kifayət etmir.",
         "verification_rejected": "Hazırlanan hüquqi cavab yoxlamadan keçmədi.",
     }
-    text = messages.get(reason, response["answer"])
+    text = messages[reason] if reason in messages else response["answer"]
     folded = ascii_key(normalize_az(question))
     if status == "withheld" and cards and "elilli" in folded and "faiz" in folded:
         text += " Məbləği göstərmək üçün tətbiq olunan ödəniş rejimi və hüquqi cədvəl təsdiqlənməlidir."

@@ -3,9 +3,9 @@
 import re
 from dataclasses import dataclass, field
 
-from App.modules.rag.domain.answers.templates import get_clarification
+from App.modules.rag.domain.answers.templates import ReplyTemplates
 from App.modules.rag.domain.language.azerbaijani import ascii_key, normalize_az
-from App.modules.rag.domain.language.terminology import TERMINOLOGY
+from App.modules.rag.domain.language.terminology import InsuranceTerminology
 from App.modules.rag.domain.query.intent import SOCIAL_INTENTS, classify_intent_rule
 
 
@@ -70,14 +70,14 @@ class QueryResolution:
         return self.standalone
 
 
-def _prior_anchor(history: list[str]) -> str | None:
+def _prior_anchor(history: list[str], terminology: InsuranceTerminology) -> str | None:
     for previous in reversed(history):
-        if classify_intent_rule(previous) in SOCIAL_INTENTS:
+        if classify_intent_rule(previous, terminology) in SOCIAL_INTENTS:
             continue
         if ELLIPTICAL_INSURANCE_FOLLOW_UP.fullmatch(follow_up_text(previous)):
             continue
         if not is_follow_up(previous) and (
-            INSURANCE_ANCHOR.search(previous) or TERMINOLOGY.query_concepts(previous) & TERMINOLOGY.evidence_concepts
+            INSURANCE_ANCHOR.search(previous) or terminology.query_concepts(previous) & terminology.evidence_concepts
         ):
             return previous
         # A substantive intervening turn may have changed the topic or the referent.
@@ -118,7 +118,8 @@ def _azerbaijani_question(current: str, prior: str) -> str | None:
     return None
 
 
-def resolve_query(original: str, history: list[str], *, direct_article: bool = False) -> QueryResolution:
+def resolve_query(original: str, history: list[str], terminology: InsuranceTerminology, *,
+                  direct_article: bool = False) -> QueryResolution:
     current = follow_up_text(original)
     if direct_article or not is_follow_up(original):
         return QueryResolution(original, original, history=tuple(history))
@@ -128,7 +129,7 @@ def resolve_query(original: str, history: list[str], *, direct_article: bool = F
     if (new_question != current and not FOLLOW_UP.match(new_question)
             and PRODUCT.search(new_question) and AZ_QUESTION_WORD.search(new_question)):
         return QueryResolution(original, new_question + "?", history=tuple(history))
-    prior = _prior_anchor(history)
+    prior = _prior_anchor(history, terminology)
     if prior is None:
         return QueryResolution(original, None, history=tuple(history))
     prior = " ".join(prior.split())
@@ -145,7 +146,7 @@ def resolve_query(original: str, history: list[str], *, direct_article: bool = F
     return QueryResolution(original, standalone, (prior,) if standalone else (), tuple(history))
 
 
-def follow_up_clarification(original: str, language: str) -> str:
+def follow_up_clarification(original: str, language: str, templates: ReplyTemplates) -> str:
     if language == "az" and BARE_CASE.fullmatch(follow_up_text(original)):
         return "Nəzərdə tutduğunuz halı qısaca təsvir edə bilərsinizmi?"
-    return get_clarification(language)
+    return templates.get_clarification(language)

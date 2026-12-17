@@ -19,6 +19,7 @@ from App.modules.rag.application.services import evidence, evidence_message, fre
 from App.modules.rag.domain.language import lexical
 from App.modules.rag.domain.legal import documents
 from App.modules.rag.domain.query.resolution import resolve_query
+from App.modules.rag.infrastructure.config import catalogs
 from App.modules.rag.infrastructure.retrieval import bm25, embeddings, reranker, text_retriever
 
 
@@ -176,19 +177,20 @@ def diagnosis(case, standalone, ranks, assembled):
 
 def run_case(retriever, case, before, rerank):
     start = perf_counter()
+    terminology = retriever.terminology
     original, history = case["query"], case["history"]
     if before:
         standalone = f"{history[-1]} {original}" if history and original.lower().startswith("bəs ") else original
         context = history[-1:] if standalone != original else []
     else:
-        query = resolve_query(original, history)
+        query = resolve_query(original, history, terminology)
         standalone, context = query.standalone, list(query.context)
     orders = {stage: [] for stage in STAGES if stage != "reranked" or rerank}
     state = None
     if standalone:
         state = {"question": standalone, "original_question": original, "k": 5}
         # Isolate the four semantic ranking stages from the exact article shortcut.
-        tokens, alternatives = lexical.lexical_query(standalone)
+        tokens, alternatives = lexical.lexical_query(standalone, terminology)
         state.update(eligible=list(range(len(retriever.chunks))), query_tokens=tokens, alternative_concepts=alternatives)
         state.update(retriever._bm25(state))
         state.update(retriever._vector_search(state))
@@ -257,7 +259,8 @@ def main():
     retriever = object.__new__(text_retriever.TextRetriever)
     retriever.settings = RetrievalSettings(rerank_top_k=args.rerank_depth)
     retriever.chunks, retriever.documents = chunks, documents
-    retriever.bm25 = bm25.RetrievalBM25.from_chunks(chunks)
+    retriever.terminology = catalogs.terminology()
+    retriever.bm25 = bm25.RetrievalBM25.from_chunks(chunks, retriever.terminology)
     rerank_ids = set(args.rerank_ids or [row["id"] for row in dataset["queries"]])
     if not rerank_ids <= {row["id"] for row in dataset["queries"]}:
         parser.error("Unknown rerank query ID")

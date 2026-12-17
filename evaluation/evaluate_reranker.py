@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from langchain_core.documents import Document
 
+from App.modules.rag.infrastructure.config import catalogs
 from App.modules.rag.infrastructure.retrieval import reranker, text_retriever
 
 
@@ -22,7 +23,7 @@ def main():
         return documents
 
     with patch.object(text_retriever, "load_chunks", return_value=fixture["chunks"]):
-        retriever = text_retriever.TextRetriever()
+        retriever = text_retriever.TextRetriever(terminology=catalogs.terminology())
     try:
         with patch.object(text_retriever, "rerank_documents", side_effect=capture):
             for case in fixture["cases"]:

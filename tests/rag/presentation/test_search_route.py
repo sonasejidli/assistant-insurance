@@ -9,7 +9,7 @@ from App import main
 from App.modules.rag.application.services import retrieval
 from App.modules.rag.domain.language import lexical
 from App.modules.rag.infrastructure.retrieval import text_retriever
-from App.modules.rag.module import ask_use_case, current_retriever, document_routes, question_routes
+from evaluation.application import ask_use_case, current_retriever, document_routes, question_routes
 from App.modules.rag.presentation import schemas
 from tests.support import RetrieverCase, serve
 
@@ -41,7 +41,7 @@ class SearchRouteWithRetrieverTests(RetrieverCase):
                             "history": ["Sosial sığorta nədir?", prior, "Salam"],
                         })
                         self.assertEqual(response.status_code, 200)
-                        lexical_query.assert_called_once_with(standalone)
+                        lexical_query.assert_called_once_with(standalone, self.retriever.terminology)
                         self.embed.assert_called_with([standalone], kind="query")
                         self.assertEqual(rerank.call_args.args[0], standalone)
                         if endpoint == "/ask":

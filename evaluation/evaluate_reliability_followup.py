@@ -16,7 +16,7 @@ from App.modules.rag.domain.query.resolution import resolve_query
 from App.modules.rag.infrastructure.persistence.corpus import load_documents
 from App.modules.rag.infrastructure.retrieval import embeddings
 from App.modules.rag.infrastructure.retrieval.bm25 import RetrievalBM25
-from App.modules.rag.module import query_planner
+from evaluation.application import query_planner, terminology
 from evaluation.evaluate_platform import ROOT, RankingRetriever, diagnostic_cases, read, write
 from evaluation.evaluate_real_insurance import chunk_id, read_archives, validate_dataset, verify_archives
 
@@ -40,7 +40,7 @@ def compare_multipart(retriever, documents, cases, *, provision_mode=False):
             variants.append(("provisions", True, True))
         for name, enabled, provision in variants:
             start = perf_counter()
-            plan = query_planner.plan_query(resolve_query(case["query"], []), "az", forced=True, reliability=enabled, provision=provision)
+            plan = query_planner.plan_query(resolve_query(case["query"], [], terminology), "az", forced=True, reliability=enabled, provision=provision)
             hits, _, associations, parts = query_planner.retrieve_plan(retriever, plan, k=10, filters={},
                 decompose_parts=True, routing=enabled, reliability=enabled, provision=provision)
             seen = {chunk_id(hit): associations[passages.passage_key(hit)] for hit in hits}
@@ -66,10 +66,10 @@ def compare_multipart(retriever, documents, cases, *, provision_mode=False):
 def source_discovery(base, staged):
     results = {}
     for name, chunks in (("baseline", base), ("staged", [*base, *staged])):
-        bm25 = RetrievalBM25.from_chunks(chunks)
+        bm25 = RetrievalBM25.from_chunks(chunks, terminology)
         rows = []
         for query, target, article, phrase in SOURCE_PROBES:
-            scores = bm25.get_scores(lexical.lexical_query(query)[0])
+            scores = bm25.get_scores(lexical.lexical_query(query, terminology)[0])
             ranked = sorted((i for i, score in enumerate(scores) if score > 0), key=lambda i: -scores[i])
             rank = next((i for i, index in enumerate(ranked, 1) if chunks[index]["doc"] == target), None)
             passage_rank = next((i for i, index in enumerate(ranked, 1) if chunks[index]["doc"] == target

@@ -6,6 +6,7 @@ from functools import wraps
 import json
 import logging
 from time import perf_counter
+from typing import Any
 from uuid import uuid4
 
 from App.modules.rag.application.capture import current, record
@@ -14,8 +15,8 @@ from App.modules.rag.application.ports import TraceExporter
 
 
 log = logging.getLogger(__name__)
-request_trace = ContextVar("request_trace", default=None)
-retrieval_trace = ContextVar("retrieval_trace", default=None)
+request_trace: ContextVar[dict[str, Any] | None] = ContextVar("request_trace", default=None)
+retrieval_trace: ContextVar[dict[tuple, list[dict]] | None] = ContextVar("retrieval_trace", default=None)
 
 
 def event(stage, **fields):
@@ -60,7 +61,7 @@ class RequestTracer:
     def run(self, route: str, function: Callable[[], dict], *, client_request_id: str | None = None) -> dict:
         scored = self.options.legal_evidence or self.options.structured_answers
         token = retrieval_trace.set({} if scored else None)
-        trace = {"request_id": uuid4().hex, "route": route, "stages": []}
+        trace: dict[str, Any] = {"request_id": uuid4().hex, "route": route, "stages": []}
         if client_request_id:
             trace["client_request_id"] = client_request_id
             record(client_request_id=client_request_id)

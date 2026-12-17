@@ -9,6 +9,7 @@ from App.modules.rag.application.options import RetrievalSettings
 from App.modules.rag.application.ports import LexicalIndex, SearchPipeline, VectorIndex
 from App.modules.rag.application.tracing import event, retrieval_trace, stage_timing
 from App.modules.rag.domain.language.lexical import ARTICLE_NUMBER, article_numbers, concept_token, lexical_query
+from App.modules.rag.domain.language.terminology import InsuranceTerminology
 from App.modules.rag.domain.legal.documents import searchable_text
 from App.modules.rag.domain.legal.passages import passage_id
 from App.modules.rag.domain.legal.provisions import matches_filters, provision_candidates, scoped_obligations
@@ -23,7 +24,9 @@ class Candidate:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
-class SearchState(TypedDict, total=False):
+class SearchState(TypedDict):
+    """Each step returns the keys it adds. A step may only read what earlier steps have set."""
+
     question: str
     original_question: str
     dense_query: str
@@ -50,14 +53,15 @@ class SearchState(TypedDict, total=False):
     query_vector: list[float]
 
 
-class HybridRetrieval:
+class HybridRetrieval[Index: VectorIndex]:
     """The retrieval rules. An adapter supplies the indexes, the models and the pipeline that runs the steps."""
 
     settings: RetrievalSettings
+    terminology: InsuranceTerminology
     chunks: list[dict]
     documents: list[dict]
     bm25: LexicalIndex
-    vector_index: VectorIndex
+    vector_index: Index
     graph: SearchPipeline
     default_limit = 5
     provision_retrieval = False
@@ -68,9 +72,6 @@ class HybridRetrieval:
 
     def rerank(self, question: str, documents: list[Candidate]) -> list[Candidate]:
         raise NotImplementedError
-
-    def run_config(self) -> dict:
-        return {}
 
     def close(self):
         self.vector_index.close()
@@ -95,7 +96,7 @@ class HybridRetrieval:
             return {"articles": articles}
         filters = state.get("filters") or {}
         eligible = [index for index, chunk in enumerate(self.chunks) if matches_filters(chunk, filters)]
-        tokens, alternatives = lexical_query(state.get("bm25_query", state["question"]))
+        tokens, alternatives = lexical_query(state.get("bm25_query", state["question"]), self.terminology)
         if (capture := current.get()) is not None and capture["branches"]:
             capture["branches"][-1]["bm25_tokens"] = tokens
         return {"articles": [], "eligible": eligible,
@@ -166,8 +167,8 @@ class HybridRetrieval:
                 representatives.setdefault(key, index)
                 scores[key] = scores.get(key, 0.0) + weight / (self.settings.rrf_k + rank)
         candidates = []
-        direct = (provision_candidates(state["question"], self.chunks, state["eligible"])
-                  if self.provision_retrieval else [])
+        direct: list[int] = (provision_candidates(state["question"], self.chunks, state["eligible"])
+                             if self.provision_retrieval else [])
         if self.multipart_coverage:
             direct = list(dict.fromkeys([*direct, *(scoped_obligations(state["question"], self.chunks, state["eligible"]) or [])]))
         preferred = [self._chunk_key(index) for index in direct]
@@ -262,8 +263,7 @@ class HybridRetrieval:
                                         "dense_query": query.dense_query, "bm25_query": query.bm25_query,
                                         "rerank_query": query.rerank_query,
                                         "dense_input_kind": "passage" if query.dense_hypothesis else "query",
-                                        "k": k, "filters": filters or {}, "article": article},
-                                       config=self.run_config())
+                                        "k": k, "filters": filters or {}, "article": article})
         except Exception as exc:
             if branch is not None:
                 branch.update(status="failed", error_type=type(exc).__name__)

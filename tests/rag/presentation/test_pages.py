@@ -2,9 +2,8 @@ import json
 import unittest
 from unittest.mock import patch
 
-from App.modules.rag.domain.answers import templates
 from App.modules.rag.infrastructure.retrieval import text_retriever
-from App.modules.rag.module import ask_use_case, page_routes
+from evaluation.application import ask_use_case, page_routes, templates
 
 
 class PageTests(unittest.TestCase):
@@ -21,6 +20,6 @@ class PageTests(unittest.TestCase):
         self.assertNotIn("scheduleIdle", page)
         self.assertNotIn("data.follow_up_messages", page)
         embedded = page.split('id="bot-templates">', 1)[1].split("</script>", 1)[0]
-        self.assertEqual(json.loads(embedded), templates.load_templates())
+        self.assertEqual(json.loads(embedded), templates.data)
         self.assertNotIn(".pdf", opening.lower())
         self.assertNotIn("Total indexed documents", opening)

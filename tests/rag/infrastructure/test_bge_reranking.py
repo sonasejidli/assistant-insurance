@@ -26,8 +26,8 @@ class BGERerankingTests(unittest.TestCase):
         self.assertEqual(sorted(case["id"] for case in validation + heldout), [str(i) for i in range(6)])
 
     def test_explicit_model_and_device_reach_cross_encoder(self):
-        reranker.get_reranker.cache_clear()
-        self.addCleanup(reranker.get_reranker.cache_clear)
+        reranker.load_reranker.cache_clear()
+        self.addCleanup(reranker.load_reranker.cache_clear)
         with patch.multiple(reranker, RERANK_MODEL="test/revision", RERANK_MODEL_REVISION="abc123", RERANK_DEVICE="cuda:0"), patch.object(
             reranker, "CrossEncoder",
         ) as loader:

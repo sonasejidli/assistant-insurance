@@ -2,10 +2,12 @@
 
 from collections.abc import Mapping
 
+from langchain_core.runnables import RunnableConfig
+
 from App.modules.rag.application.tracing import request_trace
 
 
-def tracing_config() -> dict:
+def tracing_config() -> RunnableConfig:
     trace = request_trace.get()
     return {"metadata": {"request_id": trace["request_id"]}} if trace else {}
 

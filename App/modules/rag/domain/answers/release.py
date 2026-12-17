@@ -3,7 +3,7 @@
 from xml.etree import ElementTree
 
 from App.modules.rag.domain.answers.recovery import answer_recovery
-from App.modules.rag.domain.answers.templates import limited_answer
+from App.modules.rag.domain.answers.templates import ReplyTemplates
 from App.modules.rag.domain.legal.scope_verifier import MARKER, answer_hash, source_registry, verify_case
 
 
@@ -96,8 +96,8 @@ def disclosure(result, authority, conflicts, language, trusted_notices):
     return rows
 
 
-def release(response, generated_mode, result, authority, conflicts, language, *, trusted_notices=(),
-            unresolved_parts=()):
+def release(response, generated_mode, result, authority, conflicts, language, *, templates: ReplyTemplates,
+            trusted_notices=(), unresolved_parts=()):
     eligible = {item["reference"]["passage_id"]: item["reference"]
                 for item in authority.get("sources", []) if item["eligible_normative"]}
     retained, rejected, references = [], [], {}
@@ -135,11 +135,11 @@ def release(response, generated_mode, result, authority, conflicts, language, *,
     display_parts = {**{part: {"complete": False} for part in unresolved_parts}, **result["parts"]}
     notices = disclosure({**result, "parts": display_parts}, authority, conflicts, language, trusted_notices) if mode != "FULL" else []
     lines = [f"{item['text']} {' '.join(item['markers'])}" for item in retained]
-    answer = "\n".join(lines) if mode == "FULL" else limited_answer(language, "\n".join(lines))
+    answer = "\n".join(lines) if mode == "FULL" else templates.limited_answer(language, "\n".join(lines))
     if notices:
         answer += "\n\n" + "\n".join(item["text"] for item in notices)
     final = {"answer": answer, "answer_mode": mode,
-            "evidence_status": "conflicting" if conflicts else {"FULL": "sufficient", "PARTIAL": "partial"}.get(mode, "insufficient"),
+            "evidence_status": "conflicting" if conflicts else {"FULL": "sufficient", "PARTIAL": "partial"}.get(mode or "", "insufficient"),
             "sources": list(references.values()), "references": [
                 {"document_id": ref["document_id"], "document_title": ref["law_name"],
                  "article": ref["article"], "paragraph": ref["clause"], "passage_id": ref["passage_id"],

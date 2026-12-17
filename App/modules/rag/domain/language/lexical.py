@@ -4,7 +4,7 @@ import re
 import unicodedata
 
 from App.modules.rag.domain.language.azerbaijani import LEMMATIZER, RETRIEVAL_EQUIVALENTS, surface_tokens
-from App.modules.rag.domain.language.terminology import TERMINOLOGY
+from App.modules.rag.domain.language.terminology import InsuranceTerminology
 
 
 NUMBER = r"\d+(?:-\d+)?(?:\.\d+(?:-\d+)?)*"
@@ -71,7 +71,7 @@ def exact_value_tokens(text: str, metadata: dict | None = None) -> tuple[str, li
     return surface, list(dict.fromkeys(tokens))
 
 
-def lexical_tokens(text: str, concepts: set[str] | None = None, *, metadata: dict | None = None) -> list[str]:
+def lexical_tokens(text: str, concepts: set[str], *, metadata: dict | None = None) -> list[str]:
     surface, exact_tokens = exact_value_tokens(text, metadata)
     tokens = tokenize(surface)
     variants = []
@@ -79,22 +79,20 @@ def lexical_tokens(text: str, concepts: set[str] | None = None, *, metadata: dic
         lemma = LEMMATIZER.lemmatize(token)
         aliases = (lemma, RETRIEVAL_EQUIVALENTS.get(lemma, lemma))
         variants.extend(alias for alias in dict.fromkeys(aliases) if alias != token)
-    if concepts is None:
-        concepts = TERMINOLOGY.direct_concepts(text)
     return [*tokens, *variants, *exact_tokens, *(concept_token(key) for key in sorted(concepts))]
 
 
-def lexical_query(question: str) -> tuple[list[str], list[str]]:
-    concepts, groups = TERMINOLOGY.expand(question)
+def lexical_query(question: str, terminology: InsuranceTerminology) -> tuple[list[str], list[str]]:
+    concepts, groups = terminology.expand(question)
     alternatives = list(dict.fromkeys(key for group in groups for key in group))
     return list(dict.fromkeys(lexical_tokens(question, concepts.union(alternatives)))), alternatives
 
 
-def expand_query(question: str) -> str:
+def expand_query(question: str, terminology: InsuranceTerminology) -> str:
     query = normalize(question)
-    concepts, alternatives = TERMINOLOGY.expand(question)
+    concepts, alternatives = terminology.expand(question)
     concepts.update(key for group in alternatives for key in group)
-    additions = [term for key in sorted(concepts) for term in TERMINOLOGY.aliases[key] if normalize(term) not in query]
+    additions = [term for key in sorted(concepts) for term in terminology.aliases[key] if normalize(term) not in query]
     return " ".join([question, *additions])
 
 

@@ -9,7 +9,7 @@ from App.modules.rag.domain.answers import claims
 from App.modules.rag.domain.legal import documents, passages, provisions
 from App.modules.rag.domain.query.resolution import resolve_query
 from App.modules.rag.infrastructure.llm import openrouter
-from App.modules.rag.module import legal_answers, query_planner
+from evaluation.application import legal_answers, query_planner, terminology
 from evaluation.evaluate_platform import diagnostic_cases, read
 
 
@@ -25,7 +25,7 @@ class MultipartCoverageTests(TestCase):
     def package(self, case):
         seeds = {"MP01": {"Q1": "17.1.10"}, "MP02": {"Q1": "20.0"},
                  "MP03": {"Q1": "9.1.3", "Q2": "11.1.1"}, "MP05": {"Q2": "20.0"}}
-        plan = query_planner.plan_query(resolve_query(case["query"], []), "az", forced=True, provision=True)
+        plan = query_planner.plan_query(resolve_query(case["query"], [], terminology), "az", forced=True, provision=True)
         parts = {part.id: part.question for part in plan.parts}
         hits, associations = [], {}
         for part, number in seeds.get(case["id"], {}).items():

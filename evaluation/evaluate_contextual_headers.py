@@ -12,6 +12,7 @@ import torch
 
 from App.modules.rag.domain.legal import documents
 from App.modules.rag.domain.query.resolution import resolve_query
+from App.modules.rag.infrastructure.config import catalogs
 from App.modules.rag.infrastructure.persistence import corpus
 from App.modules.rag.infrastructure.retrieval import embeddings
 from evaluation.evaluate_real_insurance import chunk_id, quality
@@ -28,7 +29,8 @@ def evaluate(chunks, queries, *, contextual):
     vectors = embeddings.embed([part.text for part in flat], kind="passage", batch_size=8)
     prepared = (perf_counter() - start) * 1000
     starts = np.cumsum([0, *[len(group) for group in plans[:-1]]])
-    query_vectors = embeddings.embed([resolve_query(case["query"], case["history"]).standalone for case in queries], kind="query")
+    terminology = catalogs.terminology()
+    query_vectors = embeddings.embed([resolve_query(case["query"], case["history"], terminology).standalone for case in queries], kind="query")
     rows = []
     for vector, case in zip(query_vectors, queries, strict=True):
         scores = np.maximum.reduceat(vectors @ vector, starts)

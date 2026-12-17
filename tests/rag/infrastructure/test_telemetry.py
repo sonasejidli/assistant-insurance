@@ -22,3 +22,6 @@ class TelemetryTests(unittest.TestCase):
             self.assertEqual(langchain.tracing_config(), {})
             langfuse_export.export_trace({"route": "ask", "request_id": "test", "stages": [{"stage": "bm25", "latency_ms": 2}]})
         client.start_observation.assert_called_once_with(name="ask", metadata={"route": "ask", "request_id": "test"})
+        # The SDK has no default type for nested observations.
+        client.start_observation.return_value.start_observation.assert_called_once_with(
+            as_type="span", name="bm25", metadata={"latency_ms": 2})

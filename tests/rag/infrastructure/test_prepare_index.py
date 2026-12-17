@@ -27,7 +27,8 @@ class PrepareIndexTests(unittest.TestCase):
 
     def test_complete_index_is_built_then_activated_and_nothing_is_deleted(self):
         self.run_command()
-        self.retriever.assert_called_once_with(build_index=True)
+        self.retriever.assert_called_once()
+        self.assertIs(self.retriever.call_args.kwargs["build_index"], True)
         index = self.retriever.return_value.vector_index
         self.activate.assert_called_once_with(index.client, index.collection)
         self.delete.assert_not_called()

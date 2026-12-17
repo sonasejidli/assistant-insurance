@@ -1,15 +1,17 @@
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 import numpy as np
+from qdrant_client import QdrantClient
 
 from App.modules.rag.domain.legal import documents
 from App.modules.rag.infrastructure.retrieval import qdrant_index, text_retriever
-from tests.support import indexed, RetrieverCase, TEST_CONFIGURATION
+from tests.support import indexed, RetrieverCase, TERMINOLOGY, TEST_CONFIGURATION
 
 
 class QdrantPayloadTests(RetrieverCase):
@@ -24,7 +26,7 @@ class QdrantPayloadTests(RetrieverCase):
         with patch.object(text_retriever, "load_chunks", return_value=chunks), patch.object(
             text_retriever, "embed", return_value=vectors
         ):
-            retriever = text_retriever.TextRetriever()
+            retriever = text_retriever.TextRetriever(terminology=TERMINOLOGY)
         self.addCleanup(retriever.close)
         index = retriever.vector_index
         self.assertEqual(index.search([1.0, 0.0], [0, 1, 2], 1), [(2, 1.0)])
@@ -58,6 +60,28 @@ class QdrantIndexTests(unittest.TestCase):
             finally:
                 reopened.close()
         encoder.assert_called_once_with(["Qanun"], kind="passage")
+
+    def test_indexes_in_one_process_share_a_local_folder(self):
+        chunks = [{"doc": "law.txt", "text": "Qanun"}]
+        encoder = Mock(return_value=np.array([[1.0, 0.0]], dtype="float32"))
+
+        def build():
+            return qdrant_index.QdrantIndex(chunks, ["Qanun"], encoder, configuration=TEST_CONFIGURATION)
+
+        with tempfile.TemporaryDirectory() as directory, patch.multiple(
+            qdrant_index, QDRANT_MODE="local", QDRANT_PATH=directory, QDRANT_URL=""
+        ):
+            with ThreadPoolExecutor(2) as pool:
+                first, second = pool.map(lambda _: build(), range(2))
+            encoder.assert_called_once()  # the second index reuses the vectors of the first
+            with self.assertRaises(ValueError):
+                qdrant_index.QdrantIndex([], [], encoder, configuration=TEST_CONFIGURATION)
+            first.close()
+            first.close()  # closing twice must not take the client away from the second index
+            self.assertEqual(second.search([1.0, 0.0], [0], 1), [(0, 1.0)])
+            second.close()
+            self.assertNotIn(Path(directory).resolve(), qdrant_index.local_clients.entries)
+            QdrantClient(path=directory).close()  # fails while the folder is still locked
 
     def test_qdrant_reuses_passages_across_revisions_without_reusing_another_model(self):
         first = [{"doc": "a.txt", "text": "A"}, {"doc": "b.txt", "text": "B"}]

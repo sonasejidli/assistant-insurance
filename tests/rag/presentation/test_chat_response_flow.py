@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from App import main
 from App.modules.rag.infrastructure.config import catalogs
-from App.modules.rag.module import current_retriever
+from evaluation.application import current_retriever
 from evaluation.verified_release_benchmark import execute, inputs
 
 

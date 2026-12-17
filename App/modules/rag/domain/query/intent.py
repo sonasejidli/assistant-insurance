@@ -4,7 +4,7 @@ import re
 from typing import Literal
 
 from App.modules.rag.domain.language.azerbaijani import ascii_key, normalize_az
-from App.modules.rag.domain.language.terminology import TERMINOLOGY
+from App.modules.rag.domain.language.terminology import InsuranceTerminology
 
 
 Intent = Literal[
@@ -83,7 +83,7 @@ def _medical_referral_question(text: str) -> bool:
     ))
 
 
-def classify_intent_rule(text: str) -> Intent | None:
+def classify_intent_rule(text: str, terminology: InsuranceTerminology) -> Intent | None:
     cleaned = " ".join(text.split()).strip(" .,!?:;…")
     if not cleaned:
         return None
@@ -109,7 +109,7 @@ def classify_intent_rule(text: str) -> Intent | None:
             or _OCCUPATIONAL_DISEASE.search(folded)
             or _DISABILITY_PAYMENT.match(folded)
             or any(hint.search(folded) for hint in _BENEFIT_AND_COMPENSATION_HINTS)
-            or TERMINOLOGY.query_concepts(cleaned) & TERMINOLOGY.evidence_concepts):
+            or terminology.query_concepts(cleaned) & terminology.evidence_concepts):
         return "insurance_question"
 
     return None

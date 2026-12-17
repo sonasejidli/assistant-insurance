@@ -51,7 +51,7 @@ def select(corpus, fixture):
 
 def pipeline(fixture, docs, hits):
     """Exercise the actual ask, evidence assembly, packing, binding and judge handoff."""
-    from App.modules.rag.module import ask_use_case, current_retriever, legal_answers, options, query_planner, question_routes
+    from evaluation.application import ask_use_case, current_retriever, legal_answers, options, query_planner, question_routes
     from App.modules.rag.infrastructure.llm import openrouter
     from App.modules.rag.presentation import schemas
 

@@ -3,7 +3,7 @@ from copy import deepcopy
 from unittest import TestCase
 from unittest.mock import patch
 
-from App.modules.rag.module import gate, options
+from evaluation.application import gate, options
 from App.modules.rag.presentation import schemas
 from evaluation.verified_adversarial import report, run
 from evaluation.verified_live_provider import classify
@@ -31,10 +31,10 @@ class VerifiedReadinessTests(TestCase):
 
         command = schemas.ask_command(schemas.Question(question="Sığorta ödənişi nə vaxt verilir?"))
         with patch.dict("os.environ", {"LEGAL_VERIFIED_RELEASE": "0"}):
-            self.assertEqual(gate.enforce(command, [], answer), {"answer": "unchanged"})
+            self.assertEqual(gate.enforce(command, list, answer), {"answer": "unchanged"})
         with patch.dict("os.environ", {"LEGAL_VERIFIED_RELEASE": "1", "RAG_METRICS_LOG_ENABLED": "1"}):
             with self.assertLogs("App.modules.rag.application.services.release_gate") as logs:
-                response = gate.enforce(command, [], answer)
+                response = gate.enforce(command, list, answer)
         self.assertIsNone(response["answer_mode"])
         self.assertEqual(response["sources"], [])
         self.assertNotIn(secret, json.dumps(response) + str(logs.output))

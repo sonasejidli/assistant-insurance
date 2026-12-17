@@ -12,8 +12,7 @@ def capture_case(case, documents, aliases, *, transport=None, provider=None):
     import numpy as np
 
     from App.modules.rag.application.options import RetrievalSettings
-    from App.modules.rag.application.use_cases import ask_question
-    from App.modules.rag.module import ask_use_case, current_retriever, legal_answers, options, query_planner, question_routes
+    from evaluation.application import ask_use_case, current_retriever, legal_answers, options, query_planner, question_routes, terminology
     from App.modules.rag.infrastructure.llm import openrouter
     from App.modules.rag.infrastructure.retrieval import bm25, reranker, text_retriever
     from App.modules.rag.presentation import schemas
@@ -24,7 +23,8 @@ def capture_case(case, documents, aliases, *, transport=None, provider=None):
     retriever = text_retriever.TextRetriever.__new__(text_retriever.TextRetriever)
     retriever.chunks, retriever.documents = chunks, documents
     retriever.settings = RetrievalSettings()
-    retriever.bm25 = bm25.RetrievalBM25.from_chunks(chunks)
+    retriever.terminology = terminology
+    retriever.bm25 = bm25.RetrievalBM25.from_chunks(chunks, terminology)
 
     def dense(_vector, eligible, limit, *, exact=False, **_):
         results = sorted((priorities[chunks[index]["metadata"]["chunk_id"]], index) for index in eligible
@@ -34,7 +34,7 @@ def capture_case(case, documents, aliases, *, transport=None, provider=None):
     retriever.vector_index = SimpleNamespace(search=dense)
     retriever.graph = retriever._build_graph()
     actual_generator = legal_answers.generate_legal_answer
-    actual_resolver = ask_question.resolve_request
+    actual_resolver = query_planner.resolve_request
 
     def resolver(*args, **kwargs):
         resolved = actual_resolver(*args, **kwargs)
@@ -81,7 +81,7 @@ def capture_case(case, documents, aliases, *, transport=None, provider=None):
         patch.object(options, "structured_answers", True),
         patch.object(options, "legal_multipart_coverage", False),
         patch.object(query_planner, "classify_intent_llm", return_value="insurance_question"),
-        patch.object(ask_question, "resolve_request", resolver),
+        patch.object(query_planner, "resolve_request", resolver),
         patch.object(ask_use_case, "generate_legal_answer", generator),
         patch.object(query_planner, "query_experiments", return_value=experiments),
         patch.object(text_retriever, "embed", return_value=np.ones((1, 1))),

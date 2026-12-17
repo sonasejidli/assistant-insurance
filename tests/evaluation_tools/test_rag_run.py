@@ -12,7 +12,7 @@ from App.modules.rag.application.options import RetrievalSettings
 from App.modules.rag.application.tracing import stage_timing
 from App.modules.rag.infrastructure.llm import openrouter
 from App.modules.rag.infrastructure.retrieval import bm25, text_retriever
-from App.modules.rag.module import options, query_planner, question_routes
+from evaluation.application import options, query_planner, question_routes, terminology
 from App.modules.rag.presentation import schemas
 from evaluation.gold_framework import read
 from evaluation.rag_run import DRAFT, capture_run, evaluate_case, load, replay, save
@@ -115,7 +115,8 @@ class RunCaptureTests(TestCase):
         retriever = text_retriever.TextRetriever.__new__(text_retriever.TextRetriever)
         retriever.settings = RetrievalSettings()
         retriever.chunks, retriever.documents = [hit], []
-        retriever.bm25 = bm25.RetrievalBM25.from_chunks([hit])
+        retriever.terminology = terminology
+        retriever.bm25 = bm25.RetrievalBM25.from_chunks([hit], terminology)
         retriever.vector_index = SimpleNamespace(search=lambda *args, **kwargs: [(0, 0.75)])
         retriever.graph = retriever._build_graph()
         request = serve(self, retriever)

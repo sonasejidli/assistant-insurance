@@ -8,6 +8,7 @@ import numpy as np
 from App.modules.rag.application.options import RetrievalSettings
 from App.modules.rag.domain.legal import documents
 from App.modules.rag.infrastructure.retrieval import embeddings, qdrant_index, reranker, text_retriever
+from tests.support import TERMINOLOGY
 
 
 class WordTokenizer:
@@ -90,7 +91,7 @@ class EmbeddingChunkTests(unittest.TestCase):
             get_reranker.return_value.predict.side_effect = lambda pairs: [
                 float(self.exception in passage) for _, passage in pairs
             ]
-            retriever = text_retriever.TextRetriever(settings)
+            retriever = text_retriever.TextRetriever(settings, terminology=TERMINOLOGY)
             self.addCleanup(retriever.close)
             hits, score = retriever.search("5000 manat istisnası", k=2)
         self.assertEqual(len(hits), 2)

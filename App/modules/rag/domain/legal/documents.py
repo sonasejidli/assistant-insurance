@@ -50,7 +50,7 @@ def date_value(value):
 
 def version_metadata(document, source_bytes, provenance):
     metadata = document["metadata"]
-    fields = {key: None for key in VERSION_FIELDS}
+    fields: dict = {key: None for key in VERSION_FIELDS}
     fields.update(version_id=hashlib.sha256(source_bytes).hexdigest(),
                   effective_from=metadata.get("effective_date"), effective_until=metadata.get("valid_until"),
                   amended_at=metadata.get("amendment_date"))
@@ -78,7 +78,7 @@ def annotate_document(document, originals, cleaned):
     legal_type = "law" if has_law_title else "cabinet_decision" if re.search(
         r"NAZİRLƏR KABİNETİ[\s\S]{0,70}Q\s*Ə\s*R\s*A\s*R", opening, re.I) else None
     metadata.update(document_title=metadata.get("law_name") or document["doc"], legal_document_type=legal_type,
-                    legal_hierarchy={"law": "statute", "cabinet_decision": "cabinet_decision"}.get(legal_type),
+                    legal_hierarchy={"law": "statute", "cabinet_decision": "cabinet_decision"}.get(legal_type or ""),
                     effective_date=explicit_date(EFFECTIVE, raw), amendment_date=explicit_date(AMENDED, raw),
                     valid_until=explicit_date(VALID_UNTIL, raw), declared_validity=explicit_date(
                         re.compile(r"^\s*(?:hüquqi status|legal status)\s*:\s*(qüvvədədir|qüvvədən düşüb|in force|repealed)\s*$", re.I | re.M), raw))

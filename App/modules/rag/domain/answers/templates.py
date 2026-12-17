@@ -2,20 +2,6 @@
 
 from typing import Any
 
-_templates: dict[str, Any] = {}
-
-
-def install(templates: dict[str, Any]) -> None:
-    """Templates are data. The composition root installs them once at startup."""
-    _templates.clear()
-    _templates.update(templates)
-
-
-def load_templates() -> dict[str, Any]:
-    if not _templates:
-        raise RuntimeError("The reply templates are not installed")
-    return _templates
-
 
 def normalize_language(lang: str | None) -> str:
     if lang in ("az", "ru", "en"):
@@ -23,40 +9,38 @@ def normalize_language(lang: str | None) -> str:
     return "az"
 
 
-def get_language_block(lang: str | None) -> dict[str, Any]:
-    templates = load_templates()
-    normalized = normalize_language(lang)
-    if normalized in templates:
-        return templates[normalized]
-    return templates["az"]
+class ReplyTemplates:
+    """The reply texts of each language. Whoever creates this supplies the data."""
 
+    def __init__(self, data: dict[str, Any]):
+        if "az" not in data:
+            raise ValueError("The reply templates need Azerbaijani texts")
+        self.data = data
 
-def get_examples(lang: str | None) -> list[dict[str, str]]:
-    return list(get_language_block(lang).get("examples") or [])
+    def get_language_block(self, lang: str | None) -> dict[str, Any]:
+        return self.data.get(normalize_language(lang), self.data["az"])
 
+    def get_examples(self, lang: str | None) -> list[dict[str, str]]:
+        return list(self.get_language_block(lang).get("examples") or [])
 
-def get_opening(lang: str | None) -> dict[str, str]:
-    return dict(get_language_block(lang).get("opening") or {})
+    def get_opening(self, lang: str | None) -> dict[str, str]:
+        return dict(self.get_language_block(lang).get("opening") or {})
 
+    def get_disclaimer_footer(self, lang: str | None) -> str:
+        return str(self.get_language_block(lang).get("disclaimer_footer") or "")
 
-def get_disclaimer_footer(lang: str | None) -> str:
-    return str(get_language_block(lang).get("disclaimer_footer") or "")
+    def get_clarification(self, lang: str | None) -> str:
+        return str(self.get_language_block(lang).get("clarification") or "")
 
+    def get_intent_template(self, lang: str | None, intent: str) -> str:
+        intents = self.get_language_block(lang).get("intents") or {}
+        value = intents.get(intent)
+        return str(value or "")
 
-def get_clarification(lang: str | None) -> str:
-    return str(get_language_block(lang).get("clarification") or "")
-
-
-def get_intent_template(lang: str | None, intent: str) -> str:
-    intents = get_language_block(lang).get("intents") or {}
-    value = intents.get(intent)
-    return str(value or "")
-
-
-def limited_answer(language: str, points: str = "") -> str:
-    templates = get_language_block(language)["limited_answer"]
-    if points:
-        if language == "az":
-            return points
-        return "\n\n".join((templates["partial"], points, templates["refine"]))
-    return "\n\n".join((templates["none"], templates["refine"]))
+    def limited_answer(self, language: str, points: str = "") -> str:
+        texts = self.get_language_block(language)["limited_answer"]
+        if points:
+            if language == "az":
+                return points
+            return "\n\n".join((texts["partial"], points, texts["refine"]))
+        return "\n\n".join((texts["none"], texts["refine"]))

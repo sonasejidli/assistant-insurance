@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 from App.modules.rag.application.services import evidence, evidence_message, free_text_answers
 from App.modules.rag.domain.answers import citations
 from App.modules.rag.infrastructure.llm import openrouter
-from App.modules.rag.module import options, text_answers
+from evaluation.application import options, text_answers
 
 
 def hit(identifier):

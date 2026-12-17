@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
+from typing import cast
 
 from App.modules.rag.domain.legal.document_parser import process_document
 from App.modules.rag.domain.legal.documents import link_references, version_metadata
@@ -17,7 +18,7 @@ def read_pdf_pages(path: Path) -> list[str]:
     import pymupdf
 
     with pymupdf.open(path) as document:
-        pages = [page.get_text(sort=True) for page in document]
+        pages = [cast(str, page.get_text(sort=True)) for page in document]
     missing = sum(not page.strip() for page in pages)
     if missing:
         log.warning("%s has %s pages without extractable text; OCR is required", path.name, missing)

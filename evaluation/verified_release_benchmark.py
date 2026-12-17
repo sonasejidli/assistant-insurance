@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from App.modules.rag.domain.answers import release
 from App.modules.rag.domain.legal import source_authority
-from App.modules.rag.module import gate
+from evaluation.application import gate, templates
 from evaluation.gold_framework import HERE, digest, read
 from evaluation.legal_answer_quality import inputs
 from evaluation.rag_run import load, save
@@ -87,7 +87,7 @@ def evaluate(run, suite, dataset):
         final, verdict = enabled["serialized_response"], audit["verifier"]
         replay = release.release(
             audit["generated"], audit["generated_mode"], verdict, enabled["source_authority"], audit["conflicts"],
-            audit["language"], trusted_notices=audit["citation_canonicalization"].get("trusted_missing_information", []),
+            audit["language"], templates=templates, trusted_notices=audit["citation_canonicalization"].get("trusted_missing_information", []),
             unresolved_parts=audit["citation_canonicalization"].get("unresolved_parts", []))
         if serialize(replay) != final:
             raise ValueError(f"Serialized release replay differs for {fixture['id']}")

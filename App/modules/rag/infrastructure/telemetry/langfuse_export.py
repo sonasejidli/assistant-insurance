@@ -16,7 +16,7 @@ def export_trace(trace):
         log.warning("Telemetry export disabled for a non-HTTPS endpoint")
         return
     try:
-        from langfuse import get_client
+        from langfuse import get_client  # pyright: ignore[reportMissingImports]  (optional on developer machines)
 
         client = get_client()
         root = client.start_observation(name=trace["route"], metadata={
@@ -24,7 +24,9 @@ def export_trace(trace):
         })
         try:
             for row in trace["stages"]:
-                span = root.start_observation(name=row["stage"], metadata={key: value for key, value in row.items() if key != "stage"})
+                span = root.start_observation(as_type="span", name=row["stage"], metadata={
+                    key: value for key, value in row.items() if key != "stage"
+                })
                 span.end()
         finally:
             root.end()

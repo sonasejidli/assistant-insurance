@@ -5,6 +5,7 @@ from importlib.metadata import version
 import json
 import logging
 import re
+from threading import Lock
 
 import numpy as np
 from sentence_transformers import CrossEncoder
@@ -23,8 +24,16 @@ from App.modules.rag.infrastructure.retrieval.bge_windows import bge_scores
 log = logging.getLogger(__name__)
 
 
-@lru_cache(maxsize=1)
+_model_lock = Lock()
+
+
 def get_reranker() -> CrossEncoder:
+    with _model_lock:  # a second thread waits for the model instead of loading it again
+        return load_reranker()
+
+
+@lru_cache(maxsize=1)
+def load_reranker() -> CrossEncoder:
     return CrossEncoder(RERANK_MODEL, revision=RERANK_MODEL_REVISION, device=RERANK_DEVICE)
 
 
@@ -33,11 +42,12 @@ def reranker_passage(document: Candidate, content: str | None = None) -> str:
     metadata = document.metadata
     chapter = metadata.get("chapter") or {}
     insurance_type = metadata.get("insurance_type")
-    insurance_label = {
+    labels: dict[str | None, str] = {
         "medical": "tibbi sığorta", "social": "sosial sığorta",
         "agricultural": "aqrar sığorta", "occupational": "istehsalat sığortası",
         "compulsory": "icbari sığorta",
-    }.get(insurance_type, insurance_type)
+    }
+    insurance_label = labels.get(insurance_type, insurance_type)
     section = metadata.get("section_title") or metadata.get("article_title")
     fields = [
         ("Sığorta növü", insurance_label),
@@ -81,12 +91,12 @@ def rank_with_cross_encoder(question: str, documents: list[Candidate], *, cache:
     if len(documents) < 2:
         return documents
     key = score_key(question, documents) if cache else None
-    scores = stored_scores(cache.get(key), len(documents)) if key else None
+    scores = stored_scores(cache.get(key), len(documents)) if cache and key else None
     if scores is None:
         scores = cross_encoder_scores(question, documents)
         if scores.shape != (len(documents),) or not np.isfinite(scores).all():
             raise ValueError("Invalid reranker scores")
-        if key:
+        if cache and key:
             cache.set(key, json.dumps([float(score) for score in scores]).encode(), ttl_seconds=RERANK_CACHE_TTL_SECONDS)
     for score, document in zip(scores, documents, strict=True):
         document.metadata["reranker_score"] = float(score)

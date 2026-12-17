@@ -9,6 +9,7 @@ import numpy as np
 
 from App.modules.rag.infrastructure.persistence import corpus
 from App.modules.rag.infrastructure.retrieval import text_retriever
+from tests.support import TERMINOLOGY
 
 
 class CorpusTests(unittest.TestCase):
@@ -43,7 +44,7 @@ class CorpusTests(unittest.TestCase):
             text_retriever, "embed", return_value=np.array([[1.0, 0.0]], dtype="float32")
         ), patch.multiple(text_retriever, plan_passages=Mock(return_value=None),
                          embedding_configuration=Mock(return_value={"model_repository": "test", "dimensions": 2})):
-            retriever = text_retriever.TextRetriever()
+            retriever = text_retriever.TextRetriever(terminology=TERMINOLOGY)
             hits, score = retriever.search("What is subrogation?")
         self.assertEqual(hits, chunks)
         self.assertEqual(score, 1.0)
