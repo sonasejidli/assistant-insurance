@@ -193,6 +193,18 @@ class ComposeTests(unittest.TestCase):
         self.assertIn("pg_basebackup", text("deploy/postgres/replica.sh"))
         self.assertRegex(text("deploy/postgres/pg_hba.conf"), r"(?m)^host\s+replication\s+insurance\s+all\s+scram-sha-256$")
 
+    def test_the_smoke_test_never_reads_the_settings_of_an_installation(self):
+        """Not by an instruction that only newer versions of Compose follow: the file itself is another one."""
+        read = [service["env_file"] for service in self.services.values() if "env_file" in service]
+        self.assertEqual(read, [["${APP_ENV_FILE:-App/.env}"]] * 3)
+        self.assertIn('"APP_ENV_FILE": "tests/smoke/no-settings.env"', text("scripts/smoke_test.py"))
+        settings = [line for line in text("tests/smoke/no-settings.env").splitlines() if line.strip() and not line.startswith("#")]
+        self.assertEqual(settings, [])
+        self.assertNotIn("!reset []\n  read_only", text("deploy/compose/smoke.yml"))
+        for name, service in compose("deploy/compose/smoke.yml")["services"].items():
+            with self.subTest(service=name):
+                self.assertNotIn("env_file", service)
+
     def test_telemetry_is_off_unless_the_overlay_is_used(self):
         self.assertNotIn("OTEL_EXPORTER_OTLP_ENDPOINT", text("docker-compose.yml"))
         overlay = yaml.safe_load(text("deploy/compose/observability.yml"))

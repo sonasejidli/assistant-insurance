@@ -42,7 +42,7 @@ services:
         # Names the build in the telemetry and in the cache keys. Give every release its own tag.
         REVISION: ${IMAGE_TAG:-dev}
     env_file:
-      - App/.env
+      - ${APP_ENV_FILE:-App/.env}
     environment:
       DATABASE_URL: &database postgresql://insurance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in App/.env and pass --env-file App/.env}@postgres:5432/insurance
       QDRANT_URL: http://qdrant:6333
@@ -71,7 +71,7 @@ services:
     profiles: ["agents"]
     command: ["python", "-m", "App.worker", "relay"]
     env_file:
-      - App/.env
+      - ${APP_ENV_FILE:-App/.env}
     environment:
       DATABASE_URL: *database
       RABBITMQ_URL: &broker amqp://insurance:${RABBITMQ_PASSWORD:-}@rabbitmq:5672/%2F
@@ -96,7 +96,7 @@ services:
     profiles: ["agents"]
     command: ["python", "-m", "App.worker", "analysis"]
     env_file:
-      - App/.env
+      - ${APP_ENV_FILE:-App/.env}
     environment:
       DATABASE_URL: *database
       RABBITMQ_URL: *broker

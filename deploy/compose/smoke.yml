@@ -1,8 +1,10 @@
 # For scripts/smoke_test.py only, as a project of its own (-p ia-smoke): a second, separate copy of the application
 # with invented data. It never reads App/.env, sends nothing to a model provider and opens its ports on this computer
 # only. The application containers run as in Kubernetes: read-only file system, no added rights.
+#
+# The script sets APP_ENV_FILE to a file without settings (tests/smoke/no-settings.env). Taking the file away here
+# with "env_file: !reset []" is not enough: older versions of Compose ignore that and ask for App/.env.
 x-restricted: &restricted
-  env_file: !reset []
   read_only: true
   tmpfs:
     - /tmp

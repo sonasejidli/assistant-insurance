@@ -64,8 +64,9 @@ class Stack:
         # New passwords for every run. A run that continues on earlier volumes has to use the ones they were made with.
         self.secrets = {"POSTGRES_PASSWORD": reuse and earlier("postgres", "POSTGRES_PASSWORD") or secrets.token_hex(16),
                         "RABBITMQ_PASSWORD": reuse and earlier("rabbitmq", "RABBITMQ_DEFAULT_PASS") or secrets.token_hex(16)}
+        # The settings file of an installation, App/.env, is replaced by one without settings.
         self.environment = {**self.secrets, "IMAGE_TAG": tag, "SMOKE_PORT": str(port), "JAEGER_PORT": str(port + 1),
-                            "PROMETHEUS_PORT": str(port + 2)}
+                            "PROMETHEUS_PORT": str(port + 2), "APP_ENV_FILE": "tests/smoke/no-settings.env"}
 
     def compose(self, *arguments, check=True, timeout=1800):
         command = ["docker", "compose", "-p", PROJECT, *(part for name in self.files for part in ("-f", name)),
