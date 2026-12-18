@@ -14,6 +14,7 @@ from App.modules.users import module as users
 
 class DatabaseCase(unittest.TestCase):
     def setUp(self):
+        super().setUp()
         server, name = os.environ["DATABASE_TEST_URL"], f"test_{uuid4().hex}"
         with psycopg.connect(server, autocommit=True) as db:
             db.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(name)))

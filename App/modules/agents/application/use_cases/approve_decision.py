@@ -1,18 +1,15 @@
-"""Record the decision of the expert, then let the paused workflow finish."""
+"""Record the decision of the expert. A worker process lets the paused workflow finish."""
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
-import logging
 
 from App.modules.agents.application.access import Actor, may_review, visible
-from App.modules.agents.application.ports import AnalysisRepository, Workflow
+from App.modules.agents.application.ports import AnalysisRepository
 from App.modules.agents.domain.decision import Action, InvalidReview, Outcome, Review, finalize
+from App.modules.agents.domain.events import ReviewRecorded
 from App.modules.agents.domain.state import Analysis
 from App.shared.application.errors import Conflict, Forbidden, InvalidRequest, NotFound
-
-
-log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -26,9 +23,8 @@ class DecisionCommand:
 
 
 class ApproveDecision:
-    def __init__(self, repository: AnalysisRepository, workflow: Workflow):
+    def __init__(self, repository: AnalysisRepository):
         self.repository = repository
-        self.workflow = workflow
 
     def __call__(self, command: DecisionCommand, actor: Actor) -> Analysis:
         analysis = self.repository.get(command.analysis_id)
@@ -44,20 +40,9 @@ class ApproveDecision:
             finalize(analysis.state.recommendation, review)
         except InvalidReview as exc:
             raise InvalidRequest(str(exc)) from None
-        if not self.repository.record_review(analysis.id, review):
+        # The decision and the event that makes it final are saved together. A broker or worker that is away
+        # only delays the rest.
+        recorded = ReviewRecorded(aggregate_id=analysis.id, correlation_id=analysis.id, action=review.action)
+        if not self.repository.record_review(analysis.id, review, (recorded,)):
             raise Conflict("not_awaiting_review")
-        try:
-            self.finish(analysis.id)
-        except Exception as exc:
-            # The decision is saved. The next start of the application completes it.
-            log.error("Analysis %s was decided but not finished (%s)", analysis.id, type(exc).__name__)
         return self.repository.get(analysis.id) or analysis
-
-    def finish(self, analysis_id: str) -> None:
-        with self.repository.lock(analysis_id, wait=True) as acquired:
-            analysis = self.repository.get(analysis_id) if acquired else None
-            if analysis is None or analysis.status != "finalizing" or analysis.state.review is None:
-                return
-            state = self.workflow.resume(analysis_id, analysis.state.review)
-            self.repository.update(analysis_id, "completed" if state.decision else "rejected", expected="finalizing", state=state)
-            self.workflow.forget(analysis_id)

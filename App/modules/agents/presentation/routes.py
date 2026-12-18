@@ -28,7 +28,7 @@ class Account(Protocol):
 
 def summary(analysis: Analysis) -> dict[str, Any]:
     return {"id": analysis.id, "status": analysis.status, "submitted_by": analysis.submitted_by,
-            "created_at": analysis.created_at, "updated_at": analysis.updated_at}
+            "created_at": analysis.created_at, "updated_at": analysis.updated_at, "job": dump(analysis.job)}
 
 
 def details(analysis: Analysis) -> dict[str, Any]:
@@ -74,5 +74,6 @@ class AnalysisRoutes:
         router.post("", status_code=202)(self.start)
         router.get("")(self.recent)
         router.get("/{analysis_id}")(self.get)
-        router.post("/{analysis_id}/decision")(self.decide)
+        # The decision is saved before the answer. A worker makes it final, and the status shows when.
+        router.post("/{analysis_id}/decision", status_code=202)(self.decide)
         return router

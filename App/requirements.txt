@@ -17,3 +17,4 @@ alembic>=1,<2
 redis>=5
 langgraph-checkpoint-postgres==3.3.0
 mcp==2.3.0
+pika==1.5.2

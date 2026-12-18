@@ -45,7 +45,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /opt/hf /opt/hf
-COPY App/main.py App/bootstrap.py App/prepare_index.py App/migrate.py ./App/
+COPY App/main.py App/bootstrap.py App/prepare_index.py App/migrate.py App/worker.py ./App/
 COPY App/shared/ ./App/shared/
 COPY App/modules/ ./App/modules/
 COPY App/config/ ./App/config/

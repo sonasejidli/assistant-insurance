@@ -5,7 +5,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
-from App.modules.agents.application.ports import AgentModel, ToolFailed
+from App.modules.agents.application.ports import AgentModel, ToolFailed, Unavailable
 from App.modules.agents.domain.redaction import redact
 
 
@@ -26,8 +26,9 @@ class InvalidModelOutput(ValueError):
 
 
 class Session:
-    def __init__(self, model: AgentModel):
+    def __init__(self, model: AgentModel, *, tolerant: bool = True):
         self.model = model
+        self.tolerant = tolerant
         self.calls = self.input_chars = self.input_tokens = self.output_tokens = 0
         self.errors: list[str] = []
 
@@ -52,7 +53,12 @@ class Session:
         raise InvalidModelOutput()
 
     def note(self, exc: Exception) -> None:
-        """Remember a failure by its type only, because messages can quote the claim."""
+        """Remember a failure by its type only, because messages can quote the claim.
+
+        Unless the session is tolerant, an unavailable service ends the agent instead, so that the run can be repeated.
+        """
+        if isinstance(exc, Unavailable) and not self.tolerant:
+            raise exc
         self.errors.append(type(exc).__name__)
 
 

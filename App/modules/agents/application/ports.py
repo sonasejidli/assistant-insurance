@@ -1,13 +1,23 @@
 """Interfaces the use cases need. Infrastructure implements them."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from App.modules.agents.domain.decision import Review
+from App.modules.agents.domain.events import Delivery, Envelope, Event
 from App.modules.agents.domain.legal import Passage
-from App.modules.agents.domain.state import AgentName, Analysis, AnalysisState, Status, Step
+from App.modules.agents.domain.state import AgentName, Analysis, AnalysisState, Job, Status, Step
+
+
+class Unavailable(RuntimeError):
+    """A service did not answer, or is left alone after repeated failures. A later attempt may succeed."""
+
+    def __init__(self, service: str, retry_after: float = 0):
+        super().__init__(service)
+        self.service = service
+        self.retry_after = retry_after  # seconds before another attempt makes sense
 
 
 @dataclass(frozen=True)
@@ -40,8 +50,12 @@ class ToolGateway(Protocol):
 class Workflow(Protocol):
     """Runs the agents and pauses for the expert. Its progress survives a restart."""
 
-    def run(self, analysis_id: str, state: AnalysisState) -> AnalysisState:
-        """Start or continue, and return when the expert has to decide."""
+    def run(self, analysis_id: str, state: AnalysisState, *, tolerant: bool = True) -> AnalysisState:
+        """Start or continue, and return when the expert has to decide. Finished agents do not run again.
+
+        When tolerant, an agent that fails is recorded and the others go on. Otherwise an unavailable service
+        stops the run with Unavailable, so that it can be repeated later.
+        """
         ...
 
     def resume(self, analysis_id: str, review: Review) -> AnalysisState: ...
@@ -51,28 +65,88 @@ class Workflow(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class Receipt:
+    """Says that a consumer has handled an event. It is saved together with what the event changed."""
+
+    consumer: str
+    event_id: str
+
+
 class AnalysisRepository(Protocol):
-    def create(self, analysis: Analysis) -> None: ...
+    """Each method is one transaction. Events passed to it are saved in that transaction, for the relay to publish."""
+
+    def create(self, analysis: Analysis, events: Sequence[Event] = ()) -> None: ...
 
     def get(self, analysis_id: str) -> Analysis | None: ...
 
     def find(self, *, submitted_by: str | None, status: Status | None, limit: int) -> list[Analysis]: ...
 
     def update(self, analysis_id: str, status: Status, *, expected: Status, state: AnalysisState | None = None,
-               error: str | None = None) -> bool:
-        """Change the status only if it is still the expected one."""
+               error: str | None = None, job: Job | None = None, events: Sequence[Event] = (),
+               receipt: Receipt | None = None) -> bool:
+        """Change the status only if it is still the expected one and the receipt is new. Otherwise nothing is saved."""
         ...
 
-    def record_review(self, analysis_id: str, review: Review) -> bool:
+    def record_review(self, analysis_id: str, review: Review, events: Sequence[Event] = ()) -> bool:
         """Save the audit entry and leave the review stage in one transaction. Return False if another review came first."""
         ...
 
-    def unfinished(self) -> list[tuple[str, Status]]: ...
+    def track(self, analysis_id: str, job: Job) -> None:
+        """Note how the background work is going. Nothing else changes."""
+        ...
+
+    def processed(self, receipt: Receipt) -> bool: ...
 
     def lock(self, analysis_id: str, *, wait: bool = False) -> AbstractContextManager[bool]:
         """Let one process at a time work on an analysis. The value tells whether the lock was acquired."""
         ...
 
 
-Background = Callable[[Callable[[], None]], None]
+class Rejected(RuntimeError):
+    """An event cannot be handled, now or later. It goes to the dead letters."""
+
+
+# Handles one delivery of an event. Returning means done. Rejected sends the event to the dead letters at once,
+# and any other error leads to another attempt while the delivery is not the last one.
+EventHandler = Callable[[Delivery], None]
+
+
+class PublishFailed(RuntimeError):
+    """The broker did not take an event."""
+
+
+class EventPublisher(Protocol):
+    def publish(self, event: Envelope) -> None:
+        """Return when the broker has stored the event. Raise PublishFailed otherwise."""
+        ...
+
+
+@dataclass(frozen=True)
+class Pending:
+    event: Envelope
+    attempts: int  # failed attempts to publish it
+
+
+class OutboxBatch(Protocol):
+    @property
+    def events(self) -> Sequence[Pending]: ...
+
+    def published(self, event_id: str) -> None: ...
+
+    def postponed(self, event_id: str, seconds: float, error: str) -> None: ...
+
+
+class Outbox(Protocol):
+    """The events that were saved with a change and wait to be published."""
+
+    def batch(self, limit: int) -> AbstractContextManager[OutboxBatch]:
+        """Reserve the oldest waiting events until the block ends. Other relays skip them meanwhile."""
+        ...
+
+    def waiting(self) -> tuple[int, float]:
+        """How many events wait, and the age of the oldest in seconds."""
+        ...
+
+
 StepLog = Callable[[str, Step], None]

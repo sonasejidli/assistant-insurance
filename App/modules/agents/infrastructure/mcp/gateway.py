@@ -12,7 +12,7 @@ import httpx2
 from mcp import Client, StdioServerParameters
 from mcp.client.streamable_http import streamable_http_client
 
-from App.modules.agents.application.ports import ToolFailed
+from App.modules.agents.application.ports import ToolFailed, Unavailable
 from App.modules.agents.domain.state import AgentName
 from App.modules.agents.infrastructure.mcp.servers import Server, Servers, load_servers
 
@@ -33,6 +33,15 @@ async def connect(server: Server) -> AsyncIterator[Client]:
             yield client
 
 
+def unreachable(exc: BaseException) -> bool:
+    """Tell whether the server did not answer, as opposed to answering with an error. Task groups wrap what went wrong."""
+    if isinstance(exc, BaseExceptionGroup):
+        return all(unreachable(item) for item in exc.exceptions)
+    if isinstance(exc, httpx2.HTTPStatusError):
+        return exc.response.status_code >= 500
+    return isinstance(exc, (TimeoutError, OSError, httpx2.TransportError))
+
+
 class McpToolGateway:
     """Opens one connection per call. The agents run in worker threads, so each call may use its own event loop."""
 
@@ -49,6 +58,8 @@ class McpToolGateway:
         except Exception as exc:
             # The message may quote the request or the reply, so only the type is logged.
             log.warning("MCP tool %s failed for the %s agent (%s)", tool, agent, type(exc).__name__)
+            if unreachable(exc):
+                raise Unavailable(f"tool:{tool}") from None
             raise ToolFailed(tool) from None
 
     async def _call(self, server: Server, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:

@@ -20,12 +20,19 @@ export interface NewClaim {
   language: "az";
 }
 
+/** The background work on a claim: first the agents, and after the decision the step that makes it final. */
+export interface Job {
+  status: "pending" | "running" | "succeeded" | "failed";
+  attempts: number;
+}
+
 export interface ClaimSummary {
   id: string;
   status: Status;
   submitted_by: string;
   created_at: string;
   updated_at: string;
+  job?: Job;
 }
 
 export interface LegalSource {

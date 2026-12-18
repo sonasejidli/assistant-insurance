@@ -9,8 +9,10 @@ import re
 from langgraph.checkpoint.memory import InMemorySaver
 
 from App.modules.agents.application.agents.team import AgentTeam
-from App.modules.agents.application.ports import ModelReply
+from App.modules.agents.application.ports import ModelReply, Pending, PublishFailed
 from App.modules.agents.domain.claim import Document, Submission
+from App.modules.agents.domain.events import Delivery, envelope
+from App.modules.agents.domain.state import Job
 from App.modules.agents.infrastructure.graph.workflow import LangGraphWorkflow
 from App.modules.agents.infrastructure.rag.legal_search import RagLegalSearch
 
@@ -112,11 +114,22 @@ def make_workflow(team=None, saver=None):
 
 
 class MemoryAnalyses:
+    """Storage in memory. outbox holds the events that wait for the relay, and events all that were ever written."""
+
     def __init__(self):
         self.rows = {}
+        self.outbox = []
+        self.events = []
+        self.receipts = set()
 
-    def create(self, analysis):
+    def _write(self, events):
+        written = [envelope(event) for event in events]
+        self.outbox += written
+        self.events += written
+
+    def create(self, analysis, events=()):
         self.rows[analysis.id] = analysis
+        self._write(events)
 
     def get(self, analysis_id):
         return self.rows.get(analysis_id)
@@ -125,20 +138,76 @@ class MemoryAnalyses:
         return [row for row in reversed(self.rows.values())
                 if submitted_by in {None, row.submitted_by} and status in {None, row.status}][:limit]
 
-    def update(self, analysis_id, status, *, expected, state=None, error=None):
+    def update(self, analysis_id, status, *, expected, state=None, error=None, job=None, events=(), receipt=None):
         row = self.rows[analysis_id]
-        if row.status != expected:
+        if row.status != expected or receipt in self.receipts:
             return False
-        self.rows[analysis_id] = replace(row, status=status, state=state or row.state, error=error)
+        if receipt:
+            self.receipts.add(receipt)
+        self.rows[analysis_id] = replace(row, status=status, state=state or row.state, error=error, job=job or row.job)
+        self._write(events)
         return True
 
-    def record_review(self, analysis_id, review):
+    def record_review(self, analysis_id, review, events=()):
         row = self.rows[analysis_id]
-        return self.update(analysis_id, "finalizing", expected="awaiting_review", state=replace(row.state, review=review))
+        return self.update(analysis_id, "finalizing", expected="awaiting_review", state=replace(row.state, review=review),
+                           job=Job(), events=events)
 
-    def unfinished(self):
-        return [(row.id, row.status) for row in self.rows.values() if row.status in {"running", "finalizing"}]
+    def track(self, analysis_id, job):
+        self.rows[analysis_id] = replace(self.rows[analysis_id], job=job)
+
+    def processed(self, receipt):
+        return receipt in self.receipts
 
     @contextmanager
     def lock(self, analysis_id, *, wait=False):
         yield True
+
+
+def deliver(repository, handlers, **delivery):
+    """Do what the relay, the broker and a worker do together: hand every waiting event to its handler."""
+    while repository.outbox:
+        event = repository.outbox.pop(0)
+        if handler := handlers.get(event.type):
+            handler(Delivery(event, **delivery))
+
+
+class MemoryOutbox:
+    """Waiting events as [event, failed attempts, seconds until the next attempt]."""
+
+    def __init__(self, *events):
+        self.rows = [[event, 0, 0.0] for event in events]
+        self.done = []
+
+    @contextmanager
+    def batch(self, limit):
+        yield self
+        self.rows = [row for row in self.rows if row[0].event_id not in self.done]
+
+    @property
+    def events(self):
+        return [Pending(event, attempts) for event, attempts, wait in self.rows if wait <= 0]
+
+    def published(self, event_id):
+        self.done.append(event_id)
+
+    def postponed(self, event_id, seconds, error):
+        for row in self.rows:
+            if row[0].event_id == event_id:
+                row[1:] = [row[1] + 1, seconds]
+
+    def waiting(self):
+        return len(self.rows), 0.0
+
+
+class FakePublisher:
+    """Takes events, or fails for the event types listed in failing."""
+
+    def __init__(self, *failing):
+        self.failing = set(failing)
+        self.published = []
+
+    def publish(self, event):
+        if event.type in self.failing:
+            raise PublishFailed("NackError")
+        self.published.append(event)
