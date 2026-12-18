@@ -201,6 +201,14 @@ def request_log_problems(api, everything, word):
     ) if found]
 
 
+def annotation(item, hidden):
+    """A failed check as GitHub shows it next to the pull request. The log of a job can only be read after signing in."""
+    text = f"{item['check']}: {item['detail']}"[-3000:]
+    for secret in hidden:
+        text = text.replace(secret, "***")
+    return "::error title=Smoke test::" + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 def reads(number):
     """What a signed-in page asks for: all safe to repeat."""
     return [("GET", "/auth/session", None), ("GET", "/claims/analyses?limit=20", None), ("GET", "/health", None)][number % 3]
@@ -683,6 +691,9 @@ def main():
     if args.report:
         Path(args.report).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"\n{report['passed']} checks passed, {report['failed']} failed, in {report['seconds']} s")
+    if os.getenv("GITHUB_ACTIONS") == "true":
+        for item in failed:
+            print(annotation(item, stack.secrets.values()), flush=True)
     print(json.dumps(test.numbers, indent=2, ensure_ascii=False))
     sys.exit(1 if failed or not test.results else 0)
 

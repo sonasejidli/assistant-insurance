@@ -138,7 +138,10 @@ jobs:
       - name: Smoke test with two of everything
         # Starts the whole application and kills parts of it. Too heavy for every push: pull requests and by hand.
         if: github.event_name != 'push'
-        run: python3 scripts/smoke_test.py --image-tag ci --with replication,observability --report smoke.json --logs smoke-logs.txt
+        run: |
+          # The images of this job take most of the disk of a runner. Shown with the run, in case the test has no room.
+          echo "::notice title=Disk before the smoke test::$(df -h --output=size,used,avail,pcent / | tail -1)"
+          python3 scripts/smoke_test.py --image-tag ci --with replication,observability --report smoke.json --logs smoke-logs.txt
       - uses: actions/upload-artifact@v4
         if: always() && github.event_name != 'push'
         with:
