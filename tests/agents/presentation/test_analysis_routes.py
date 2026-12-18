@@ -7,12 +7,15 @@ from unittest.mock import patch
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from App.modules.agents.application.ports import Rejected
 from App.modules.agents.application.use_cases.analyze_claim import AnalyzeClaim
 from App.modules.agents.application.use_cases.approve_decision import ApproveDecision
+from App.modules.agents.application.use_cases.finish_decision import FinishDecision
 from App.modules.agents.application.use_cases.get_analysis import GetAnalysis
-from App.modules.agents.application.use_cases.recover_analyses import RecoverAnalyses
+from App.modules.agents.application.use_cases.run_analysis import RunAnalysis
+from App.modules.agents.domain.events import Delivery
 from App.modules.agents.presentation.routes import AnalysisRoutes
-from tests.agents.support import CLAIM, FakeModel, MemoryAnalyses, make_team, make_workflow, replies
+from tests.agents.support import CLAIM, FakeModel, MemoryAnalyses, deliver, make_team, make_workflow, replies
 
 
 BODY = {"description": CLAIM.description, "policy_text": CLAIM.policy_text, "language": "en",
@@ -25,15 +28,21 @@ class RouteCase(unittest.TestCase):
     def setUp(self):
         self.start_application()
 
-    def start_application(self, model=None, background=lambda job: job()):
+    def start_application(self, model=None):
         self.repository = MemoryAnalyses()
         self.workflow = make_workflow(make_team(model or FakeModel()))
-        self.analyze = AnalyzeClaim(self.repository, self.workflow, background)
-        self.approve = ApproveDecision(self.repository, self.workflow)
+        self.handlers = {"claim.submitted": RunAnalysis(self.repository, self.workflow),
+                         "review.recorded": FinishDecision(self.repository, self.workflow)}
+        routes = AnalysisRoutes(AnalyzeClaim(self.repository), GetAnalysis(self.repository), ApproveDecision(self.repository),
+                                self.account)
         app = FastAPI()
-        app.include_router(AnalysisRoutes(self.analyze, GetAnalysis(self.repository), self.approve, self.account).router())
+        app.include_router(routes.router())
         self.client = TestClient(app)
         self.addCleanup(self.client.close)
+
+    def work(self, **delivery):
+        """Stand in for the relay, the broker and the worker."""
+        deliver(self.repository, self.handlers, **delivery)
 
     @staticmethod
     def account(request):
@@ -42,16 +51,21 @@ class RouteCase(unittest.TestCase):
             raise HTTPException(401, "session_required")
         return SimpleNamespace(email=f"{name}@example.com", reviewer=ACCOUNTS[name])
 
-    def submit(self, user="owner", **changes):
+    def submit(self, user="owner", work=True, **changes):
         response = self.client.post("/claims/analyses", json={**BODY, **changes}, headers={"X-User": user})
         self.assertEqual(response.status_code, 202, response.text)
+        if work:
+            self.work()
         return response.json()["id"]
 
     def get(self, analysis_id, user="expert"):
         return self.client.get(f"/claims/analyses/{analysis_id}", headers={"X-User": user})
 
-    def decide(self, analysis_id, user="expert", **body):
-        return self.client.post(f"/claims/analyses/{analysis_id}/decision", json=body, headers={"X-User": user})
+    def decide(self, analysis_id, user="expert", work=True, **body):
+        response = self.client.post(f"/claims/analyses/{analysis_id}/decision", json=body, headers={"X-User": user})
+        if work:
+            self.work()
+        return response
 
 
 class AnalysisRouteTests(RouteCase):
@@ -60,34 +74,55 @@ class AnalysisRouteTests(RouteCase):
         waiting = self.get(analysis).json()
         self.assertEqual((waiting["status"], waiting["decision"], waiting["review"]), ("awaiting_review", None, None))
         self.assertEqual((waiting["recommendation"]["outcome"], waiting["recommendation"]["amount"]), ("approve", "1200.50"))
-        response = self.decide(analysis, action="approve", comment="Checked")
-        self.assertEqual(response.status_code, 200)
+        response = self.decide(analysis, work=False, action="approve", comment="Checked")
+        self.assertEqual(response.status_code, 202)
         self.assertEqual(response.headers["Cache-Control"], "no-store")
-        done = response.json()
+        # The decision is saved, and a worker makes it final afterwards.
+        saved = response.json()
+        self.assertEqual((saved["status"], saved["decision"], saved["job"]), ("finalizing", None, {"status": "pending", "attempts": 0}))
+        self.assertEqual((saved["review"]["reviewer"], saved["review"]["comment"]), ("expert@example.com", "Checked"))
+        self.assertTrue(saved["review"]["decided_at"])
+        self.work()
+        done = self.get(analysis).json()
         self.assertEqual((done["status"], done["decision"]["outcome"], done["decision"]["amount"]), ("completed", "approve", "1200.50"))
-        self.assertEqual((done["review"]["reviewer"], done["review"]["comment"]), ("expert@example.com", "Checked"))
-        self.assertTrue(done["review"]["decided_at"])
+        self.assertEqual(done["job"], {"status": "succeeded", "attempts": 1})
 
     def test_the_answer_does_not_wait_for_the_agents(self):
-        jobs = []
-        self.start_application(background=jobs.append)
-        analysis = self.submit()
-        self.assertEqual(self.get(analysis).json()["status"], "running")
+        response = self.client.post("/claims/analyses", json=BODY, headers={"X-User": "owner"})
+        self.assertEqual(response.status_code, 202)
+        started = response.json()
+        self.assertEqual((started["status"], started["job"]), ("running", {"status": "pending", "attempts": 0}))
+        analysis = started["id"]
         self.assertEqual(self.decide(analysis, action="approve").status_code, 409)
-        jobs.pop()()
-        self.assertEqual(self.get(analysis).json()["status"], "awaiting_review")
+        self.work()
+        shown = self.get(analysis).json()
+        self.assertEqual((shown["status"], shown["job"]), ("awaiting_review", {"status": "succeeded", "attempts": 1}))
+
+    def test_the_job_shows_the_attempts(self):
+        analysis = self.submit(work=False)
+        with patch.object(self.workflow, "run", side_effect=ConnectionError), self.assertRaises(ConnectionError):
+            self.work()
+        self.assertEqual(self.get(analysis, "owner").json()["job"], {"status": "pending", "attempts": 1})
+        listed = self.client.get("/claims/analyses", headers={"X-User": "owner"}).json()["analyses"]
+        self.assertEqual(listed[0]["job"], {"status": "pending", "attempts": 1})
 
     def test_reject_and_edit(self):
         analysis = self.submit()
         self.assertEqual(self.decide(analysis, action="reject").json()["detail"], "comment_required")
-        rejected = self.decide(analysis, action="reject", comment="Wrong contract").json()
+        self.decide(analysis, action="reject", comment="Wrong contract")
+        rejected = self.get(analysis).json()
         self.assertEqual((rejected["status"], rejected["decision"]), ("rejected", None))
-        edited = self.decide(self.submit(), action="edit", comment="Part", outcome="approve", amount="300.00", currency="AZN").json()
+        other = self.submit()
+        self.decide(other, action="edit", comment="Part", outcome="approve", amount="300.00", currency="AZN")
+        edited = self.get(other).json()
         self.assertEqual((edited["status"], edited["decision"]["amount"]), ("completed", "300.00"))
 
     def test_a_case_is_decided_once(self):
         analysis = self.submit()
-        self.assertEqual(self.decide(analysis, action="approve").status_code, 200)
+        self.assertEqual(self.decide(analysis, work=False, action="approve").status_code, 202)
+        # A second expert is refused from the moment the first decision is saved, not only once it is final.
+        self.assertEqual(self.decide(analysis, "second", work=False, action="reject", comment="No").status_code, 409)
+        self.work()
         self.assertEqual(self.decide(analysis, "second", action="reject", comment="No").status_code, 409)
         self.assertEqual(self.get(analysis).json()["status"], "completed")
 
@@ -97,7 +132,8 @@ class AnalysisRouteTests(RouteCase):
         response = self.decide(analysis, action="approve")
         self.assertEqual((response.status_code, response.json()["detail"]), (422, "outcome_required"))
         self.assertEqual(self.get(analysis).json()["status"], "awaiting_review")
-        self.assertEqual(self.decide(analysis, action="edit", comment="By hand", outcome="deny").json()["decision"]["outcome"], "deny")
+        self.decide(analysis, action="edit", comment="By hand", outcome="deny")
+        self.assertEqual(self.get(analysis).json()["decision"]["outcome"], "deny")
 
     def test_permissions(self):
         analysis, own = self.submit(), self.submit("expert")
@@ -113,7 +149,7 @@ class AnalysisRouteTests(RouteCase):
             (self.decide(analysis, "nobody", action="approve"), 401, "session_required"),
         ):
             self.assertEqual((response.status_code, response.json()["detail"]), (status, detail))
-        self.assertEqual(self.decide(own, "second", action="approve").status_code, 200)
+        self.assertEqual(self.decide(own, "second", action="approve").status_code, 202)
 
     def test_submitters_do_not_see_the_risk_signals(self):
         analysis = self.submit()
@@ -147,30 +183,32 @@ class AnalysisRouteTests(RouteCase):
 
 
 class InterruptedWorkTests(RouteCase):
-    def recover(self):
-        RecoverAnalyses(self.repository, lambda job: job(), self.analyze, self.approve)()
-
     def test_a_saved_decision_is_finished_later(self):
         analysis = self.submit()
-        with patch.object(self.workflow, "resume", side_effect=ConnectionError), self.assertLogs("App.modules.agents", "ERROR"):
-            response = self.decide(analysis, action="approve").json()
-        self.assertEqual((response["status"], response["decision"]), ("finalizing", None))
+        with patch.object(self.workflow, "resume", side_effect=ConnectionError), self.assertRaises(ConnectionError):
+            self.decide(analysis, action="approve")
+        shown = self.get(analysis).json()
+        self.assertEqual((shown["status"], shown["decision"], shown["job"]), ("finalizing", None, {"status": "pending", "attempts": 1}))
+        self.assertEqual(shown["review"]["action"], "approve")
         self.assertEqual(self.decide(analysis, "second", action="reject", comment="No").status_code, 409)
-        self.recover()
+        self.handlers["review.recorded"](Delivery(self.repository.events[-1], attempt=2))
         self.assertEqual(self.get(analysis).json()["decision"]["outcome"], "approve")
 
-    def test_a_started_analysis_is_continued(self):
-        self.start_application(background=lambda job: None)
-        analysis = self.submit()
-        self.recover()
+    def test_a_started_analysis_waits_until_a_worker_takes_it(self):
+        analysis = self.submit(work=False)
+        self.assertEqual(self.get(analysis).json()["status"], "running")
+        self.work()
         self.assertEqual(self.get(analysis).json()["status"], "awaiting_review")
 
     def test_a_broken_workflow_is_reported(self):
-        with patch.object(self.workflow, "run", side_effect=ConnectionError("claim text")), self.assertLogs("App.modules.agents", "ERROR") as logs:
-            analysis = self.submit()
+        analysis = self.submit(work=False)
+        with patch.object(self.workflow, "run", side_effect=ConnectionError("claim text")), \
+                self.assertLogs("App.modules.agents", "ERROR") as logs, self.assertRaises(Rejected):
+            self.work(attempt=4, last=True)
         self.assertNotIn("claim text", str(logs.output))
         shown = self.get(analysis).json()
-        self.assertEqual((shown["status"], shown["error"]), ("failed", "ConnectionError"))
+        self.assertEqual((shown["status"], shown["error"], shown["job"]), ("failed", "ConnectionError", {"status": "failed", "attempts": 4}))
+        self.assertIsNone(self.get(analysis, "owner").json()["error"])
         self.assertEqual(self.decide(analysis, action="approve").status_code, 409)
 
 

@@ -11,7 +11,7 @@ from App.modules.users import module as users
 
 def create_app() -> FastAPI:
     question_answering = rag.QuestionAnswering()
-    claim_analysis = agents.ClaimAnalysis(find_passages=question_answering.find_passages, current_account=users.current_account())
+    claim_analysis = agents.ClaimAnalysis(current_account=users.current_account())
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -25,3 +25,9 @@ def create_app() -> FastAPI:
     app.include_router(question_answering.create_router())
     app.include_router(claim_analysis.create_router())
     return app
+
+
+def create_worker() -> agents.ClaimWorker:
+    """The process that runs the agents. It gets the search of the question answering module, but serves no requests."""
+    question_answering = rag.QuestionAnswering()
+    return agents.ClaimWorker(find_passages=question_answering.find_passages, resources=question_answering.lifespan)

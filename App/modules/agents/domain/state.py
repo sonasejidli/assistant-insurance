@@ -14,6 +14,7 @@ from App.modules.agents.domain.risk import RiskAssessment
 AgentName = Literal["claims", "policy", "legal", "risk"]
 AGENTS: tuple[AgentName, ...] = ("claims", "policy", "legal", "risk")
 Status = Literal["running", "awaiting_review", "finalizing", "completed", "rejected", "failed"]
+JobStatus = Literal["pending", "running", "succeeded", "failed"]
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,14 @@ class AnalysisState:
 
 
 @dataclass(frozen=True)
+class Job:
+    """The background work on an analysis: first the agents, and after the decision the step that makes it final."""
+
+    status: JobStatus = "pending"
+    attempts: int = 0
+
+
+@dataclass(frozen=True)
 class Analysis:
     """One submitted claim and how far it has come."""
 
@@ -59,6 +68,7 @@ class Analysis:
     created_at: datetime
     updated_at: datetime
     error: str | None = None
+    job: Job = Job()
 
 
 def next_agent(steps: tuple[Step, ...]) -> AgentName | None:

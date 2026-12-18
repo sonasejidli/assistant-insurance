@@ -27,9 +27,12 @@ class AgentTeam:
             "claims": ClaimsAgent(tools), "policy": PolicyAgent(tools), "legal": LegalAgent(search),
             "risk": RiskAgent(tools, early_claim_days)}
 
-    def run(self, name: AgentName, analysis_id: str, state: AnalysisState) -> tuple[Any, Step]:
-        """Return the finding, or None if the agent failed, and how the run went."""
-        session, start, finding = Session(self.model), perf_counter(), None
+    def run(self, name: AgentName, analysis_id: str, state: AnalysisState, *, tolerant: bool = True) -> tuple[Any, Step]:
+        """Return the finding, or None if the agent failed, and how the run went.
+
+        Unless tolerant, Unavailable passes through: the service may answer later, so nothing is recorded yet.
+        """
+        session, start, finding = Session(self.model, tolerant=tolerant), perf_counter(), None
         try:
             finding = self.agents[name](state, session)
         except Exception as exc:

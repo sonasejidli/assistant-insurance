@@ -269,10 +269,12 @@ The `agents` module reads an insurance claim with four agents and prepares a rec
 
 | Route | Purpose |
 |---|---|
-| `POST /claims/analyses` | Start an analysis of a description, documents (as text) and a contract. Returns 202 with an `id` |
+| `POST /claims/analyses` | Save a description, documents (as text) and a contract for analysis. Returns 202 with an `id` |
 | `GET /claims/analyses` | List analyses, newest first. `?status=awaiting_review` shows the open cases |
-| `GET /claims/analyses/{id}` | Findings, sources, recommendation and decision |
-| `POST /claims/analyses/{id}/decision` | `approve`, `reject` or `edit`, for reviewers only |
+| `GET /claims/analyses/{id}` | Status, findings, sources, recommendation and decision |
+| `POST /claims/analyses/{id}/decision` | `approve`, `reject` or `edit`, for reviewers only. Returns 202 with the status `finalizing` |
+
+Both `POST` routes answer as soon as the request is saved, and a worker process does the rest. Ask `GET /claims/analyses/{id}` until the `status` moves on. Its `job` field shows the background work: `pending`, `running`, `succeeded` or `failed`, with the number of `attempts`.
 
 ```text
 supervisor -> claims -> policy -> legal -> risk -> recommendation -> human review (pause) -> final decision
@@ -280,9 +282,9 @@ supervisor -> claims -> policy -> legal -> risk -> recommendation -> human revie
 
 - **Claims** extracts events, dates, amounts and missing documents. **Policy** checks the contract. **Legal** searches the index of this application. **Risk** compares everything and looks for contradictions.
 - A value, clause or legal finding counts only if its quote occurs in the text. Legal references are copied from the index, never written by the model. The **Legal** agent uses only laws that fit the type of insurance in the contract. It lists the sources it left out in `excluded_sources`. Dates, limits and the recommendation are computed in code.
-- If an agent fails, the case goes to the expert without a recommendation.
+- If a model, a tool or the search does not answer, the analysis is tried again later and the agents that had finished do not run again. If the last attempt fails too, or an agent fails for another reason, the case goes to the expert without a recommendation.
 - `approve` accepts the recommendation, `edit` replaces it, and `reject` closes the case without a decision. To deny a claim, approve a recommendation to deny it or edit the outcome. `reject` and `edit` need a comment.
-- The graph pauses in PostgreSQL, so a decision can come after a restart. The reviewer, time, comment and changes are kept in `claim_reviews`. The saved progress is deleted after the decision.
+- The graph pauses in PostgreSQL, so a decision can come after a restart. The reviewer, time, comment and changes are kept in `claim_reviews`, and they are saved before the route answers, whatever happens to the worker afterwards. The saved progress is deleted after the decision.
 - Submitters do not see risk signals, the recommendation or the expert's comment. Reviewers cannot decide on their own claims.
 - A decision is only recorded here. Nothing is paid or sent.
 
@@ -303,7 +305,7 @@ Email addresses are not verified, so make sure the account belongs to that perso
 | `AGENT_LLM_MODEL` | `LLM_MODEL` | OpenRouter model of the agents |
 | `AGENT_LLM_TIMEOUT_MS` | 60000 | Time limit of one model call |
 | `AGENT_MAX_OUTPUT_TOKENS` | 4096 | Size limit of one reply |
-| `AGENT_WORKERS` | 2 | Analyses that run at the same time |
+| `AGENT_WORKERS` | 2 | Analyses that one worker process runs at the same time |
 | `AGENT_EARLY_CLAIM_DAYS` | 30 | Days after the start of the contract in which an event is marked as a risk. **An assumption that the business has to confirm** |
 | `MCP_SERVERS_FILE` | none | JSON file with the MCP servers |
 
@@ -318,7 +320,7 @@ The agents reach external systems only through [MCP](https://modelcontextprotoco
 }}}
 ```
 
-`token_env` names the environment variable with the token, so the file holds no secret. A local server uses `command`, `args` and `env` (names of variables to pass on) instead of `url`. `tools` lists what each agent may call, and everything else is refused. With Docker, mount the file into the `api` container. A server has to offer:
+`token_env` names the environment variable with the token, so the file holds no secret. A local server uses `command`, `args` and `env` (names of variables to pass on) instead of `url`. `tools` lists what each agent may call, and everything else is refused. With Docker, mount the file into the `api` and `worker` containers. A server has to offer:
 
 | Tool | Arguments | Result |
 |---|---|---|
@@ -327,6 +329,75 @@ The agents reach external systems only through [MCP](https://modelcontextprotoco
 | `find_related_claims` | `policy_number` | `{"claims": [{"reference": "...", "event_date": "2026-05-12"}]}` |
 
 Each agent writes one `agent_step` log line with its status, time, tokens and counts, without any text of the claim.
+
+#### Events, queues and workers
+
+The API only writes to PostgreSQL. The agents run in a separate worker process, and the two are connected by events:
+
+```text
+API    -- one transaction -->  PostgreSQL: claim_analyses + outbox_events
+relay  -- reads the outbox -->  RabbitMQ exchange claims.events (topic)
+                                  claim.submitted -> queue claims.analysis     -> worker: runs the agents
+                                  review.recorded -> queue claims.finalization -> worker: makes the decision final
+worker -- one transaction -->  PostgreSQL: new status + next event + receipt
+
+a failed attempt:    claims.analysis -> claims.analysis.retry.1 (10 s) -> claims.analysis
+                                        ... retry.2 (60 s), retry.3 (300 s)
+after attempt four:  claims.analysis -> claims.analysis.dead
+(claims.finalization has the same retry queues and dead letters)
+```
+
+| Event | Written when | Read by |
+|---|---|---|
+| `claim.submitted` | a claim is saved | the worker, which runs the agents |
+| `review.required` | the agents are done | nobody yet |
+| `review.recorded` | the expert has decided | the worker, which lets the paused workflow finish |
+| `decision.finalized` | the decision took effect | nobody yet |
+| `analysis.failed` | every attempt of a stage failed | nobody yet |
+
+Every event has an `event_id`, a `type` and `version`, the `aggregate_id` of its analysis, a timestamp and a `correlation_id`. It holds ids and codes, never text of a claim.
+
+- **Outbox.** A claim or a decision is saved in the same transaction as its event, so neither exists without the other. The relay publishes waiting events with `FOR UPDATE SKIP LOCKED` and marks them after the broker has confirmed them. While the broker is away, the events wait in the table.
+- **Once only.** An event can arrive twice, for example after a relay or worker was stopped at the wrong moment. The worker saves the new status, the next event and a receipt in `processed_events` in one transaction, so the second arrival changes nothing.
+- **Retries and dead letters.** A failed attempt waits 10, 60 and then 300 seconds, each changed by up to 20 % at random. After four attempts the event goes to the dead letters with the reason and its headers, and the analysis shows `job.status` `failed`. A message that cannot be read goes there at once.
+- **Circuit breaker.** After five failures in a row, a model, the search or a tool server is not called for 30 seconds, then tested with one call. The worker starts no new analysis meanwhile, and an attempt that failed for this reason is not repeated before the pause is over.
+- **Stops and failures.** Queues and messages are durable. A worker that is stopped finishes its running work first, and whatever it did not acknowledge is delivered again. Relay and worker reconnect to RabbitMQ and PostgreSQL on their own. Every database statement, model call, tool call and search has a time limit.
+
+Set a broker password of letters and digits in `App/.env`, and start the three additional containers with the `agents` profile:
+
+```dotenv
+AGENTS_ENABLED=1
+RABBITMQ_PASSWORD=your_broker_password
+```
+
+```sh
+docker compose --env-file App/.env --profile agents up -d
+```
+
+Without the profile, Compose starts what it started before, and with `AGENTS_ENABLED` off the worker and the relay refuse to run. The worker loads the search models and needs about as much memory as the API. Outside Docker, the same processes are `python -m App.worker relay` and `python -m App.worker analysis`, and they need `RABBITMQ_URL`. RabbitMQ's management pages are at `http://127.0.0.1:15672` (user `insurance`).
+
+Look at the queues and the events that were given up, and send those again once the cause is fixed:
+
+```sh
+docker compose --env-file App/.env --profile agents exec worker python -m App.worker status
+docker compose --env-file App/.env --profile agents exec worker python -m App.worker dlq list
+docker compose --env-file App/.env --profile agents exec worker python -m App.worker dlq replay --queue analysis --event-id EVENT_ID
+```
+
+`status` prints the queue depth, the events that wait for a retry, the size of the dead letters and the outbox lag. The relay writes the same numbers to its log once a minute as `event_metrics`. Worker and relay log JSON lines, and each line written for a claim carries its `correlation_id`, which is the id of the analysis. A replayed event starts as a first attempt, and a failed analysis runs again from the beginning.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RABBITMQ_URL` | set by Compose | Address of the broker, with user and password |
+| `EVENT_RETRY_DELAYS_SECONDS` | `10,60,300` | Waits between attempts. One more attempt than waits |
+| `EVENT_RETRY_JITTER` | 0.2 | Random share by which each wait varies |
+| `OUTBOX_POLL_MS` | 1000 | How often the relay looks for new events |
+| `OUTBOX_BATCH` | 50 | Events the relay publishes in one transaction |
+| `BREAKER_FAILURES` | 5 | Failures in a row that stop the calls to a service |
+| `BREAKER_COOLDOWN_SECONDS` | 30 | Pause before the service is tested again |
+| `AGENT_DB_STATEMENT_TIMEOUT_MS` | 30000 | Time limit of one database statement of this module |
+| `WORKER_SHUTDOWN_SECONDS` | 120 | Time a stopping worker gives its running work |
+| `EVENT_METRICS_SECONDS` | 60 | How often the relay logs the metrics |
 
 ### Updating dependencies
 
@@ -337,7 +408,7 @@ cd App
 uv pip compile requirements.txt --upgrade --python-version 3.12 --python-platform x86_64-manylinux_2_28 --torch-backend cpu --generate-hashes --no-annotate --custom-compile-command "see README: Updating dependencies" -o requirements.lock
 ```
 
-Use `--upgrade-package NAME` instead of `--upgrade` to change one package. A new version of torch, transformers, tokenizers or sentence-transformers needs a new index. Keep `qdrant-client` on the version of the Qdrant image in `docker-compose.yml` and `.github/workflows/regression.yml`.
+Use `--upgrade-package NAME` instead of `--upgrade` to change one package. A new version of torch, transformers, tokenizers or sentence-transformers needs a new index. Keep `qdrant-client` on the version of the Qdrant image in `docker-compose.yml` and `.github/workflows/regression.yml`. The images of PostgreSQL, Redis, Qdrant and RabbitMQ are pinned by digest in both files, and a test compares them.
 
 ### Other settings
 
@@ -384,6 +455,16 @@ docker stop postgres-test
 
 The same variable runs the tests of the agents module on PostgreSQL (`python -m unittest discover -s tests/agents -t .`). They use prepared model replies and never call a provider. `REDIS_TEST_URL` does the same for the cache tests in `tests/rag/infrastructure/test_score_cache.py`.
 
+The event tests publish, consume, retry, dead-letter and replay on a real broker, and one of them kills a worker process in the middle of an analysis. Start a disposable RabbitMQ beside the PostgreSQL server and set `RABBITMQ_TEST_URL`. The tests empty the claim queues of that broker, so never point them at one that is in use. `RABBITMQ_TEST_CONTAINER` lets one test cut every connection:
+
+```powershell
+docker run --rm -d --name rabbitmq-test --hostname rabbitmq-test -e RABBITMQ_DEFAULT_USER=test -e RABBITMQ_DEFAULT_PASS=test -p 127.0.0.1:15673:5672 rabbitmq:4.4.2-management-alpine
+$env:RABBITMQ_TEST_URL = "amqp://test:test@127.0.0.1:15673/%2F"
+$env:RABBITMQ_TEST_CONTAINER = "rabbitmq-test"
+python -m unittest discover -s tests/agents -t .
+docker stop rabbitmq-test
+```
+
 For a Qdrant server, start one and set `QDRANT_TEST_URL` (and `QDRANT_TEST_API_KEY` if it needs a key):
 
 ```powershell
@@ -400,6 +481,7 @@ Tests that need a server carry the `@integration` marker from `tests/integration
 - Keep `App/.env` and API keys private. The repository's `.gitignore` excludes environment files, but ignored files already tracked by Git remain tracked; check before pushing.
 - Questions and retrieved document excerpts are sent to OpenRouter for answer generation. Do not use sensitive documents unless that data sharing is appropriate.
 - Accounts exist, but questions, search and documents do not require signing in. Outside claim analysis, no role-based access control, administrative upload/re-index panel, audit log, or PII masking is implemented. Do not expose this service publicly or use it for sensitive information. Adding files and restarting the application remains a manual administrative operation.
+- Events, queues and the log lines of the worker and the relay hold ids, codes and error types, never text of a claim, an email address or the address of the broker. RabbitMQ's management pages are published on this computer only. Choose a strong `RABBITMQ_PASSWORD`.
 - Claim analysis sends the claim, the contract and the documents to OpenRouter. Email addresses, phone, card and account numbers, identity codes and number plates are removed first by pattern. Names, addresses and health details are not, so check that the provider may receive them. The full text is stored in PostgreSQL without a deletion period.
 - Feedback collection, a reviewed production golden-question dataset, and automated RAGAS evaluation are not implemented. Citation-label validation is not a factuality evaluation.
 - The example texts are test material. Review both the documents and generated answers before relying on them.
@@ -414,6 +496,7 @@ App/
   bootstrap.py       Composition root: connects the modules
   prepare_index.py   Command that prepares the vector index and cleans up old ones
   migrate.py         Command that creates and updates the database tables
+  worker.py          Background processes of claim analysis: the worker, the relay and the commands for their queues
   modules/
     users/           Accounts and sessions
     rag/             Questions, search, documents and the vector index
@@ -439,7 +522,7 @@ infrastructure/      Adapters for storage, models and settings
 presentation/        FastAPI routes and request schemas
 ```
 
-Dependencies point inward: presentation and infrastructure use application and domain, application uses domain, and domain uses neither. Modules never import each other. Every module may import `shared`, so `tests/test_architecture.py` lists the technical files allowed there and fails on any other. If one module needs something from another, `bootstrap.py` passes it in. That is how `agents` gets the legal search of `rag` and the signed-in account of `users`. `rag/prepare_index.py` is the second public file of `rag`.
+Dependencies point inward: presentation and infrastructure use application and domain, application uses domain, and domain uses neither. Modules never import each other. Every module may import `shared`, so `tests/test_architecture.py` lists the technical files allowed there and fails on any other. If one module needs something from another, `bootstrap.py` passes it in. That is how `agents` gets the legal search of `rag` and the signed-in account of `users`. The worker process is built there too, by `create_worker()`. `rag/prepare_index.py` is the second public file of `rag`.
 
 To add a module, create its folder, add it to `bootstrap.py` and register it in `PUBLIC` in `tests/test_architecture.py`. To remove one, undo the same three steps and delete its tests. The architecture test fails when an import crosses a module or layer boundary.
 
@@ -448,7 +531,7 @@ To add a module, create its folder, add it to `bootstrap.py` and register it in 
 `tests/test_architecture.py` also checks that:
 
 - the domain uses only listed parts of the standard library, with no dynamic imports and no file, network, database or environment access
-- each storage client and model SDK stays in the adapter folder that owns it
+- each storage client, model SDK and the RabbitMQ client stays in the adapter folder that owns it, so the domain and the use cases of `agents` know events and ports but no broker
 - `main.py`, `bootstrap.py` and the `module.py` files it calls contain wiring only: no calculations, comparisons of values or other decisions
 - every port is listed in `PORTS` with its implementation, and their members, arguments and types agree. Pyright checks the types in full.
 

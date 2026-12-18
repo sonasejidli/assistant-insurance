@@ -18,7 +18,7 @@ from pydantic import ValidationError
 from starlette.responses import PlainTextResponse
 import uvicorn
 
-from App.modules.agents.application.ports import ToolFailed
+from App.modules.agents.application.ports import ToolFailed, Unavailable
 from App.modules.agents.infrastructure.mcp.gateway import McpToolGateway
 from App.modules.agents.infrastructure.mcp.servers import Servers, load_servers
 
@@ -92,11 +92,12 @@ class GatewayTests(unittest.TestCase):
             self.gateway().call("claims", "get_claim_documents", {"claim_reference": "C-1"})
         self.assertNotIn("secret detail", f"{logs.output}{raised.exception}")
 
-    def test_a_slow_server_is_given_up(self):
+    def test_a_slow_server_is_given_up_and_counts_as_unavailable(self):
         start = time.perf_counter()
-        with self.assertLogs("App.modules.agents", "WARNING"), self.assertRaises(ToolFailed):
+        with self.assertLogs("App.modules.agents", "WARNING"), self.assertRaises(Unavailable) as raised:
             self.gateway(timeout_seconds=0.3).call("risk", "find_related_claims", {"policy_number": "P-7"})
         self.assertLess(time.perf_counter() - start, 5)
+        self.assertEqual(raised.exception.service, "tool:find_related_claims")  # the analysis is tried again later
 
     def test_a_command_receives_only_the_named_variables(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"INSURER_KEY": "key", "OTHER_KEY": "other"}):

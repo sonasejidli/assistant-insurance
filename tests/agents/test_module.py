@@ -1,7 +1,13 @@
-"""The agents inside the complete application, switched off and on."""
+"""The agents inside the complete application, switched off and on, with its relay and its worker."""
 
+import contextlib
+import io
+import json
+import logging
 import os
+from pathlib import Path
 import sys
+import tempfile
 import time
 import unittest
 from unittest.mock import patch
@@ -9,11 +15,15 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 import psycopg
 
-from App import migrate
+from App import bootstrap, migrate, worker
 from App.bootstrap import create_app
-from App.modules.agents.infrastructure import settings
+from App.modules.agents import module as agents
+from App.modules.agents.application.ports import Unavailable
+from App.modules.agents.infrastructure import process, settings
 from App.modules.agents.infrastructure.llm.openrouter import OpenRouterAgentModel
+from App.modules.agents.infrastructure.telemetry.logs import correlation
 from App.modules.rag import module as rag
+from tests.agents.broker import BrokerCase, wait_until
 from tests.agents.database import DatabaseCase
 from tests.agents.presentation.test_analysis_routes import BODY
 from tests.agents.support import HIT, FakeModel, replies
@@ -71,76 +81,199 @@ class SwitchTests(unittest.TestCase):
                 self.fail("The application started with wrong settings")
 
     def test_questions_keep_working_without_the_database(self):
-        with self.assertLogs("App.modules.agents", "ERROR"), TestClient(create_app()) as client:
+        # The API starts no background work of its own any more, so an unreachable database does not even show at the start.
+        with self.assertNoLogs("App.modules.agents", "ERROR"), TestClient(create_app()) as client:
             self.assertEqual(client.post("/search", json={"question": "Hansı sənədlər lazımdır?"}).status_code, 200)
 
 
+class Correlations(logging.Handler):
+    """Collects each log line of the agents with the id that was set while it was written."""
+
+    def __init__(self):
+        super().__init__(logging.INFO)
+        self.lines = []
+
+    def emit(self, record):
+        self.lines.append((record.getMessage(), correlation.get()))
+
+
 @integration("DATABASE_TEST_URL")
-class CompleteApplicationTests(DatabaseCase):
+@integration("RABBITMQ_TEST_URL")
+class CompleteApplicationTests(DatabaseCase, BrokerCase):
     def setUp(self):
         super().setUp()
         use_fake_retriever(self)
-        self.enterContext(patch.dict(os.environ, ENABLED))
+        alive = Path(self.enterContext(tempfile.TemporaryDirectory())) / "alive"
+        self.enterContext(patch.dict(os.environ, {**ENABLED, "WORKER_HEARTBEAT_FILE": str(alive)}))
+        # Signal handlers belong to the main thread of a process, and here the processes are threads.
+        self.enterContext(patch.object(process.signal, "signal"))
 
     def use_model(self, answers=None):
         model = FakeModel(answers)
         self.enterContext(patch.object(OpenRouterAgentModel, "generate", lambda _, system, content: model.generate(system, content)))
         return model
 
+    def start_relay(self):
+        """Return a function that stops the relay before the test ends."""
+        relay = agents.EventRelay()
+        return self.run_beside(relay.run, relay.loop.stop)
+
+    def start_worker(self):
+        claim_worker = bootstrap.create_worker()
+        return self.run_beside(claim_worker.run, claim_worker.consumer.stop)
+
     def sign_in(self, client, email):
         client.cookies.clear()
         if client.post("/auth/register", json={"email": email, "password": PASSWORD}).status_code == 409:
             self.assertEqual(client.post("/auth/login", json={"email": email, "password": PASSWORD}).status_code, 200)
 
-    def wait(self, client, analysis):
-        for _ in range(200):
-            shown = client.get(f"/claims/analyses/{analysis}").json()
-            if shown["status"] != "running":
-                return shown
-            time.sleep(0.05)
-        self.fail("The analysis did not finish")
+    def wait(self, client, analysis, *working):
+        """Return the analysis once it has left the given statuses."""
+        return wait_until(lambda: (shown := client.get(f"/claims/analyses/{analysis}").json())["status"] not in working and shown,
+                          60, "The analysis did not move on")
 
     def migrate(self, *arguments):
         with patch.object(sys, "argv", ["migrate", *arguments]), patch("builtins.print"):
             migrate.main()
 
+    def command(self, *arguments):
+        """Run python -m App.worker with these arguments and return what it printed."""
+        output = io.StringIO()
+        with patch.object(sys, "argv", ["worker", *arguments]), contextlib.redirect_stdout(output):
+            worker.main()
+        return output.getvalue()
+
+    def rows(self, query):
+        with psycopg.connect(self.url) as db:
+            return db.execute(query).fetchall()
+
     def test_from_the_claim_to_the_audit_trail(self):
-        model = self.use_model()
+        model, seen = self.use_model(), Correlations()
+        self.start_relay()
+        self.start_worker()
         with TestClient(create_app()) as client, self.assertLogs("App.modules.agents", "INFO") as logs:
+            logging.getLogger("App.modules.agents").addHandler(seen)  # assertLogs takes it away again at the end
             self.sign_in(client, "expert@example.com")
             self.sign_in(client, "owner@example.com")
-            analysis = client.post("/claims/analyses", json=BODY).json()["id"]
-            self.wait(client, analysis)
+            started = client.post("/claims/analyses", json=BODY)
+            self.assertEqual((started.status_code, started.json()["status"]), (202, "running"))
+            analysis = started.json()["id"]
+            waiting = self.wait(client, analysis, "running")
+            self.assertEqual((waiting["status"], waiting["job"]), ("awaiting_review", {"status": "succeeded", "attempts": 1}))
             self.assertEqual(client.post(f"/claims/analyses/{analysis}/decision", json={"action": "approve"}).status_code, 403)
-        self.assertEqual(sum("agent_step" in line for line in logs.output), 4)
-        for private in ("Baku", "police", "123 45 67", "owner@example.com", "parked"):
+        steps = [(line, flow) for line, flow in seen.lines if line.startswith("agent_step")]
+        self.assertEqual(len(steps), 4)
+        # Every line written for this claim carries its id, in whichever thread the agent ran.
+        self.assertEqual({flow for _, flow in steps}, {analysis})
+        self.assertTrue(any(line.startswith("event_handled") and flow == analysis for line, flow in seen.lines))
+        for private in ("Baku", "police", "123 45 67", "owner@example.com", "parked", self.broker_url, "test-key"):
             self.assertNotIn(private, str(logs.output))
 
         self.migrate("--grant-reviewer", " Expert@Example.com ")
-        with TestClient(create_app()) as client:  # a new process continues the paused analysis
+        with TestClient(create_app()) as client:  # a new API process continues with the paused analysis
             self.sign_in(client, "expert@example.com")
             shown = client.get(f"/claims/analyses/{analysis}").json()
             self.assertEqual((shown["status"], shown["decision"]), ("awaiting_review", None))
             self.assertEqual(shown["legal"]["findings"][0]["sources"][0]["law_number"], "1-Q")
-            done = client.post(f"/claims/analyses/{analysis}/decision", json={"action": "approve", "comment": "Checked"}).json()
-            self.assertEqual((done["status"], done["decision"]["amount"]), ("completed", "1200.50"))
+            decided = client.post(f"/claims/analyses/{analysis}/decision", json={"action": "approve", "comment": "Checked"})
+            self.assertEqual((decided.status_code, decided.json()["status"], decided.json()["decision"]), (202, "finalizing", None))
+            done = self.wait(client, analysis, "finalizing")
+            self.assertEqual((done["status"], done["decision"]["amount"], done["job"]),
+                             ("completed", "1200.50", {"status": "succeeded", "attempts": 1}))
         self.assertEqual(len(model.requests), 5)
-        with psycopg.connect(self.url) as db:
-            self.assertEqual(db.execute("SELECT action, reviewer, comment, decided_at IS NOT NULL FROM claim_reviews").fetchall(),
-                             [("approve", "expert@example.com", "Checked", True)])
-            # The claim text is not kept a second time after the decision.
-            self.assertEqual(db.execute("SELECT count(*) FROM checkpoints").fetchone(), (0,))
+        self.assertEqual(self.rows("SELECT action, reviewer, comment, decided_at IS NOT NULL FROM claim_reviews"),
+                         [("approve", "expert@example.com", "Checked", True)])
+        # The claim text is not kept a second time after the decision.
+        wait_until(lambda: self.rows("SELECT count(*) FROM checkpoints") == [(0,)])
+        wait_until(lambda: self.rows("SELECT count(*) FROM outbox_events WHERE published_at IS NULL") == [(0,)])
+        self.assertEqual(self.rows("SELECT type, correlation_id = aggregate_id, aggregate_id FROM outbox_events ORDER BY occurred_at"),
+                         [(name, True, analysis) for name in ("claim.submitted", "review.required", "review.recorded", "decision.finalized")])
+        self.assertEqual(self.rows("SELECT consumer FROM processed_events ORDER BY consumer"), [("analysis",), ("finalization",)])
+        self.assertNotIn("Baku", str(self.rows("SELECT payload FROM outbox_events")))
 
-    def test_a_stopped_analysis_continues_at_the_next_start(self):
+        status = json.loads(self.command("status"))
+        self.assertEqual({name: status[name] for name in ("outbox_waiting", "queue_depth", "retry_count", "dlq_size")},
+                         {"outbox_waiting": 0, "queue_depth": 0, "retry_count": 0, "dlq_size": 0})
+        self.assertIn('"dead_letters": []', self.command("dlq", "list", "--queue", "analysis"))
+        self.assertEqual(self.command("dlq", "replay"), "analysis: 0 sent again\nfinalization: 0 sent again\n")
+        self.command("health")
+
+    def test_a_claim_waits_until_the_relay_and_a_worker_run(self):
         self.use_model()
         with TestClient(create_app()) as client:
             self.sign_in(client, "owner@example.com")
-            with patch("App.modules.agents.infrastructure.background.ThreadRunner.__call__"):
-                analysis = client.post("/claims/analyses", json=BODY).json()["id"]
-            self.assertEqual(client.get(f"/claims/analyses/{analysis}").json()["status"], "running")
+            analysis = client.post("/claims/analyses", json=BODY).json()["id"]
+            time.sleep(0.5)
+            shown = client.get(f"/claims/analyses/{analysis}").json()
+            self.assertEqual((shown["status"], shown["job"]), ("running", {"status": "pending", "attempts": 0}))
+            self.assertEqual(self.rows("SELECT type, published_at FROM outbox_events"), [("claim.submitted", None)])
+            with self.assertRaisesRegex(SystemExit, "No sign of life"):
+                self.command("health")
+            self.start_relay()
+            self.start_worker()
+            self.assertEqual(self.wait(client, analysis, "running")["status"], "awaiting_review")
+        self.command("health")
+
+    def test_a_decision_is_kept_while_everything_behind_the_api_is_away(self):
+        self.use_model()
+        stop_relay, stop_worker = self.start_relay(), self.start_worker()
         with TestClient(create_app()) as client:
+            self.sign_in(client, "expert@example.com")
+            self.sign_in(client, "second@example.com")
             self.sign_in(client, "owner@example.com")
-            self.assertEqual(self.wait(client, analysis)["status"], "awaiting_review")
+            analysis = client.post("/claims/analyses", json=BODY).json()["id"]
+            self.wait(client, analysis, "running")
+            for email in ("expert@example.com", "second@example.com"):
+                self.migrate("--grant-reviewer", email)
+            stop_relay()
+            stop_worker()
+
+            # The API needs only the database. Here it cannot even reach a broker.
+            with patch.dict(os.environ, {"RABBITMQ_URL": "amqp://user:secret@127.0.0.1:1/%2F"}):
+                self.sign_in(client, "expert@example.com")
+                decided = client.post(f"/claims/analyses/{analysis}/decision", json={"action": "reject", "comment": "Wrong contract"})
+                self.assertEqual((decided.status_code, decided.json()["status"]), (202, "finalizing"))
+                self.sign_in(client, "second@example.com")
+                second = client.post(f"/claims/analyses/{analysis}/decision", json={"action": "approve"})
+                self.assertEqual((second.status_code, second.json()["detail"]), (409, "not_awaiting_review"))
+            time.sleep(0.5)
+            self.assertEqual(self.rows("SELECT action, reviewer, comment FROM claim_reviews"),
+                             [("reject", "expert@example.com", "Wrong contract")])
+            self.assertEqual(self.rows("SELECT type, payload FROM outbox_events WHERE published_at IS NULL"),
+                             [("review.recorded", {"action": "reject"})])
+            self.assertEqual(client.get(f"/claims/analyses/{analysis}").json()["status"], "finalizing")
+
+            self.start_relay()
+            self.start_worker()
+            done = self.wait(client, analysis, "finalizing")
+            self.assertEqual((done["status"], done["decision"], done["review"]["comment"]), ("rejected", None, "Wrong contract"))
+
+    def test_a_service_that_comes_back_is_tried_again_and_finished_agents_do_not_repeat(self):
+        model = self.use_model({**replies(), "QuestionsOutput": [Unavailable("model"), Unavailable("model"), replies()["QuestionsOutput"]]})
+        self.start_relay()
+        self.start_worker()
+        with TestClient(create_app()) as client, self.assertLogs("App.modules.agents", "WARNING") as logs:
+            self.sign_in(client, "owner@example.com")
+            analysis = client.post("/claims/analyses", json=BODY).json()["id"]
+            done = self.wait(client, analysis, "running")
+        self.assertEqual((done["status"], done["job"]), ("awaiting_review", {"status": "succeeded", "attempts": 3}))
+        self.assertEqual(model.names, ["ClaimsOutput", "PolicyOutput", "QuestionsOutput", "QuestionsOutput", "QuestionsOutput",
+                                       "LegalOutput", "RisksOutput"])
+        self.assertEqual(sum("event_retry" in line for line in logs.output), 2)
+        self.assertEqual(self.rows("SELECT type FROM outbox_events ORDER BY occurred_at"), [("claim.submitted",), ("review.required",)])
+
+    def test_when_every_attempt_fails_the_case_still_reaches_the_expert(self):
+        model = self.use_model({**replies(), "QuestionsOutput": Unavailable("model")})
+        self.start_relay()
+        self.start_worker()
+        with TestClient(create_app()) as client, self.assertLogs("App.modules.agents", "WARNING"):
+            self.sign_in(client, "owner@example.com")
+            analysis = client.post("/claims/analyses", json=BODY).json()["id"]
+            done = self.wait(client, analysis, "running")
+        self.assertEqual((done["status"], done["job"]), ("awaiting_review", {"status": "succeeded", "attempts": 4}))
+        self.assertEqual(self.rows("SELECT state->'recommendation'->'reasons' FROM claim_analyses"), [(["legal_agent_failed"],)])
+        self.assertEqual((model.names.count("ClaimsOutput"), model.names.count("QuestionsOutput")), (1, 4))
+        self.assertEqual(json.loads(self.command("status"))["dlq_size"], 0)
 
     def test_reviewers_are_managed_by_command(self):
         with TestClient(create_app()) as client:

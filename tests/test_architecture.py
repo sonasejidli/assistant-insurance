@@ -27,7 +27,7 @@ PUBLIC = {"agents": {"module"}, "users": {"module"}, "rag": {"module", "prepare_
 # Every module may import App.shared, so business logic there would belong to nobody. Only these technical files are allowed.
 # Code that knows about claims, contracts, laws or accounts goes into the module that owns the subject.
 SHARED = {"application/errors", "infrastructure/environment", "presentation/errors"}
-ENTRY_POINTS = {"main", "bootstrap", "prepare_index", "migrate"}
+ENTRY_POINTS = {"main", "bootstrap", "prepare_index", "migrate", "worker"}
 # Third-party packages each place may use. Application models validate structured model replies.
 # Infrastructure may use any package except those reserved below.
 THIRD_PARTY = {"domain": set(), "application": {"pydantic"}, "presentation": {"fastapi", "starlette", "pydantic"},
@@ -35,7 +35,8 @@ THIRD_PARTY = {"domain": set(), "application": {"pydantic"}, "presentation": {"f
 # The only places that may use each client of a storage or tool server.
 DRIVERS = {"qdrant_client": {"modules/rag/infrastructure/retrieval"},
            "psycopg": {"modules/users/infrastructure", "modules/agents/infrastructure/persistence"},
-           "redis": {"modules/rag/infrastructure/cache"}, "mcp": {"modules/agents/infrastructure/mcp"}}
+           "redis": {"modules/rag/infrastructure/cache"}, "mcp": {"modules/agents/infrastructure/mcp"},
+           "pika": {"modules/agents/infrastructure/messaging"}}
 LLM = {"modules/rag/infrastructure/llm", "modules/agents/infrastructure/llm"}
 GRAPH = {"modules/rag/infrastructure", "modules/agents/infrastructure/graph"}
 MIGRATIONS = {"modules/users/infrastructure", "modules/agents/infrastructure/persistence"}
@@ -96,7 +97,11 @@ PORTS = {
         "ToolGateway": "App.modules.agents.infrastructure.mcp.gateway:McpToolGateway",
         "Workflow": "App.modules.agents.infrastructure.graph.workflow:LangGraphWorkflow",
         "AnalysisRepository": "App.modules.agents.infrastructure.persistence.postgres_analyses:PostgresAnalyses",
-        "Background": "App.modules.agents.infrastructure.background:ThreadRunner",
+        "EventPublisher": "App.modules.agents.infrastructure.messaging.publisher:RabbitPublisher",
+        "Outbox": "App.modules.agents.infrastructure.persistence.postgres_outbox:PostgresOutbox",
+        "OutboxBatch": "App.modules.agents.infrastructure.persistence.postgres_outbox:PostgresBatch",
+        # The broker adapter calls this one, and a use case implements it.
+        "EventHandler": "App.modules.agents.application.use_cases.run_analysis:RunAnalysis",
         "StepLog": "App.modules.agents.infrastructure.telemetry.step_log:log_step",
     },
     "App.modules.users.application.ports": {
@@ -341,9 +346,19 @@ class DeploymentTests(unittest.TestCase):
         return found[0]
 
     def test_ci_and_production_use_the_same_storage_images(self):
-        for name in ("postgres", "redis"):
+        for name in ("postgres", "redis", "rabbitmq"):
             with self.subTest(name=name):
                 self.images(rf"{name}:([\w.-]+)")
+
+    def test_the_image_holds_every_entry_point(self):
+        dockerfile = (APP.parent / "Dockerfile").read_text(encoding="utf-8")
+        copied = set(re.findall(r"App/(\w+)\.py", next(line for line in dockerfile.splitlines() if "App/main.py" in line)))
+        self.assertEqual(copied, ENTRY_POINTS)
+
+    def test_every_package_is_pinned(self):
+        lock = (APP / "requirements.lock").read_text(encoding="utf-8")
+        self.assertRegex(lock, r"(?m)^pika==[\d.]+ \\$")
+        self.assertIn("pika==", (APP / "requirements.txt").read_text(encoding="utf-8"))
 
     def test_ci_and_production_use_the_same_qdrant_version_as_the_client(self):
         (_, version), = self.images(r"qdrant/qdrant:v([\d.]+)")
@@ -409,13 +424,20 @@ class ArchitectureTests(unittest.TestCase):
             "modules/users/infrastructure/a.py": ["import langchain_openrouter", "import langgraph"],
             "modules/users/presentation/a.py": ["from App.modules.users.infrastructure import settings",
                                                 "from evaluation import rag_run", "import sqlalchemy", "import alembic"],
-            # The agents reach LangGraph, MCP and Qdrant only through their ports
+            # The agents reach LangGraph, MCP, Qdrant and the message broker only through their ports
             **{f"modules/agents/{layer}/a.py": [
                 "import langgraph", "from langgraph.types import interrupt", "import mcp", "from mcp.client import stdio",
-                "import qdrant_client", "import langchain_core", "import psycopg",
+                "import qdrant_client", "import langchain_core", "import psycopg", "import pika",
+                "from pika import exceptions", "from pika.adapters import thread_safe_connection", "import aio_pika", "import celery",
+                "import kombu", "from App.modules.agents.infrastructure.messaging import consumer",
                 "from App.modules.agents.infrastructure.graph import workflow", "from App.modules.rag import module",
                 "from App.modules.rag.domain.legal import passages"] for layer in ("domain", "application", "presentation")},
-            "modules/agents/infrastructure/graph/a.py": ["import mcp", "import qdrant_client", "import langchain_openrouter"],
+            "modules/agents/infrastructure/graph/a.py": ["import mcp", "import qdrant_client", "import langchain_openrouter",
+                                                         "import pika", "import psycopg"],
+            "modules/agents/infrastructure/persistence/a.py": ["import pika", "import langgraph"],
+            "modules/agents/infrastructure/messaging/a.py": ["import psycopg", "import langgraph", "import mcp"],
+            "modules/rag/infrastructure/a.py": ["import pika"], "modules/users/infrastructure/a.py": ["import pika"],
+            "modules/agents/module.py": ["import pika", "import psycopg"], "worker.py": ["import pika"],
             "modules/agents/infrastructure/rag/a.py": ["from App.modules.rag import module", "import qdrant_client", "import langgraph"],
             "modules/agents/infrastructure/mcp/a.py": ["import langgraph", "import psycopg"],
             "modules/rag/infrastructure/cache/a.py": ["import mcp"],
@@ -449,6 +471,10 @@ class ArchitectureTests(unittest.TestCase):
             "modules/agents/application/a.py": "from pydantic import BaseModel\nfrom App.modules.agents.domain import state\n",
             "modules/agents/infrastructure/graph/a.py": "from langgraph.types import interrupt\nfrom langchain_core import runnables\n",
             "modules/agents/infrastructure/mcp/a.py": "from mcp import Client\n",
+            "modules/agents/infrastructure/messaging/a.py": "import pika\nfrom pika.adapters import thread_safe_connection\n"
+                                                            "from App.modules.agents.application import ports\n",
+            "modules/agents/domain/a.py": "from uuid import uuid4\nfrom datetime import datetime\nfrom dataclasses import dataclass\n",
+            "worker.py": "import argparse\nfrom App.modules.agents import module\nfrom App import bootstrap\n",
             "modules/users/infrastructure/migrations/a.py": "import alembic\nimport sqlalchemy\n",
             "modules/users/presentation/a.py": "from fastapi import APIRouter\nfrom starlette.datastructures import State\nimport pydantic\n",
             "modules/rag/module.py": "from fastapi import APIRouter\nfrom App.modules.rag.infrastructure.llm import gemini\n",

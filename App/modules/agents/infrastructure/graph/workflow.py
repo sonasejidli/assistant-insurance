@@ -49,9 +49,9 @@ class LangGraphWorkflow:
         self.team = team
         self.open_checkpoints = open_checkpoints
 
-    def run(self, analysis_id: str, state: AnalysisState) -> AnalysisState:
+    def run(self, analysis_id: str, state: AnalysisState, *, tolerant: bool = True) -> AnalysisState:
         with self.open_checkpoints() as checkpoints:
-            graph, config = self._build(checkpoints), thread(analysis_id)
+            graph, config = self._build(checkpoints), thread(analysis_id, tolerant)
             self._reach_review(graph, config, {"analysis_id": analysis_id, "submission": dump(state.submission)})
             return restore(graph.get_state(config).values)
 
@@ -95,13 +95,15 @@ class LangGraphWorkflow:
         graph.add_edge("final_decision", END)
         return graph.compile(checkpointer=checkpoints)
 
-    def _run_agent(self, name: AgentName, state: GraphState) -> dict[str, Any]:
-        finding, step = self.team.run(name, state.get("analysis_id", ""), restore(state))
+    def _run_agent(self, name: AgentName, state: GraphState, config: RunnableConfig) -> dict[str, Any]:
+        """An agent that raises leaves no checkpoint, so the next run starts again at this agent and not before it."""
+        tolerant = config.get("configurable", {}).get("tolerant", True)
+        finding, step = self.team.run(name, state.get("analysis_id", ""), restore(state), tolerant=tolerant)
         return {RESULTS[name]: dump(finding), "steps": [dump(step)]}
 
 
-def thread(analysis_id: str) -> RunnableConfig:
-    return {"configurable": {"thread_id": analysis_id}}
+def thread(analysis_id: str, tolerant: bool = True) -> RunnableConfig:
+    return {"configurable": {"thread_id": analysis_id, "tolerant": tolerant}}
 
 
 def supervise(state: GraphState) -> Command[str]:

@@ -3,7 +3,9 @@
 from collections.abc import Callable
 from contextvars import Context
 
+from App.modules.agents.application.ports import Unavailable
 from App.modules.agents.domain.legal import Passage, SourceReference
+from App.shared.application.errors import ServiceUnavailable
 
 
 class RagLegalSearch:
@@ -13,7 +15,10 @@ class RagLegalSearch:
     def find(self, question: str, limit: int) -> list[Passage]:
         # The retriever runs a graph of its own. In the context of the agent graph, LangGraph would treat it as a
         # part of that graph and save its state with the analysis.
-        result = Context().run(self.find_passages, question, limit)
+        try:
+            result = Context().run(self.find_passages, question, limit)
+        except ServiceUnavailable:
+            raise Unavailable("legal_search") from None
         return [passage(hit) for hit in result["hits"]]
 
 
