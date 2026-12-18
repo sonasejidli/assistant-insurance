@@ -43,6 +43,8 @@ Value = str | bool | int | float
 # claim. It is switched off with this setting, and TraceRequests below reports the little that is needed.
 FRAMEWORK = {"tracing": False, "metrics": False, "logs": False, "operation_spans": False}
 
+# One line per answered request, in place of the server's own, which writes the address with its query string.
+access = logging.getLogger("App.access")
 tracer = trace.get_tracer(NAME)
 meter = metrics.get_meter(NAME)
 propagator = TraceContextTextMapPropagator()
@@ -179,7 +181,11 @@ Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
 
 
 class TraceRequests:
-    """ASGI middleware: a span and a duration for every request. It names the route, never the address that was asked."""
+    """ASGI middleware: a span, a duration and a log line for every request.
+
+    They name the route, never the address that was asked: neither its query string nor the values in its path, and
+    not the address of the caller either. The gateway in front keeps the path and the caller, without the query string.
+    """
 
     def __init__(self, app: Callable[[Scope, Receive, Send], Awaitable[None]]):
         self.app = app
@@ -208,7 +214,9 @@ class TraceRequests:
                 current.set_attributes(attributes)
                 if status[0] >= 500:
                     fail(current, str(status[0]))
-                REQUESTS.record(perf_counter() - started, attributes)
+                seconds = perf_counter() - started
+                REQUESTS.record(seconds, attributes)
+                access.info("%s %s %d %.0f ms", method, route, status[0], seconds * 1000)
 
 
 def traced(app: Any) -> Any:
@@ -235,13 +243,25 @@ class JsonFormatter(logging.Formatter):
 
 
 def configure_logging() -> None:
-    """Plain lines as before, or JSON lines with trace ids when LOG_FORMAT=json."""
+    """Plain lines as before, or JSON lines with trace ids when LOG_FORMAT=json.
+
+    The request log of the server is switched off in both cases: it writes the query string and the address of the
+    caller. TraceRequests writes a line for every request instead.
+    """
+    requests = logging.getLogger("uvicorn.access")
+    requests.handlers.clear()
+    requests.propagate = False
     if os.getenv("LOG_FORMAT", "").strip().casefold() != "json":
         logging.basicConfig(level=logging.INFO)
         return
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter())
     logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
+    # What the server itself reports, such as a request that ended in an error, takes the same way. Its own handler
+    # would print the text of the error, which can hold what a person sent.
+    server = logging.getLogger("uvicorn")
+    server.handlers.clear()
+    server.propagate = True
 
 
 class ExportedLogs(logging.Handler):

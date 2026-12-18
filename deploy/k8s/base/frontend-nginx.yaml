@@ -29,6 +29,9 @@ data:
 
       server {
         listen 8080;
+        # nginx adds the whole request line, with its query string, to every message about a request. Only the
+        # critical ones are kept. A request that failed is still in the access log, with its status.
+        error_log /dev/stderr crit;
         root /usr/share/nginx/html;
         index index.html;
 

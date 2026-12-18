@@ -3,7 +3,14 @@
 import json
 import logging
 import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+import time
 import unittest
+from urllib.error import HTTPError
+from urllib.request import urlopen
 from unittest.mock import patch
 
 from fastapi import FastAPI, HTTPException
@@ -151,8 +158,22 @@ class RequestTests(TelemetryCase):
         self.assertNotIn("oğurlandı", everything(self.spans()[0]))
 
     def test_probes_are_not_traced(self):
-        self.assertEqual(self.client.get("/livez").status_code, 200)
+        with self.assertNoLogs("App.access"):
+            self.assertEqual(self.client.get("/livez").status_code, 200)
         self.assertEqual(self.spans(), [])
+
+    def test_the_log_line_of_a_request_names_its_route_and_nothing_that_was_sent(self):
+        with self.assertLogs("App.access", logging.INFO) as written:
+            self.client.get("/analyses/a-private-id?email=person@example.com", headers={"Authorization": "Bearer token"})
+            self.client.post("/claims?description=Maşınım Bakıda oğurlandı&amount=çox")
+            self.client.get("/nowhere/at/all?next=/claims")
+            self.client.get("/crash")
+        lines = [record.getMessage() for record in written.records]
+        for line, expected in zip(lines, (r"GET /analyses/\{analysis_id\} 200 \d+ ms", r"POST /claims 422 \d+ ms",
+                                          r"GET unmatched 404 \d+ ms", r"GET /crash 500 \d+ ms"), strict=True):
+            self.assertRegex(line, f"^{expected}$")
+        for private in ("a-private-id", "person@example.com", "token", "oğurlandı", "nowhere", "next", "?", "secret", "testclient"):
+            self.assertNotIn(private, " ".join(lines))
 
 
 class LogTests(TelemetryCase):
@@ -177,6 +198,25 @@ class LogTests(TelemetryCase):
         self.assertEqual(json.loads(line)["error"], "RuntimeError")
         self.assertNotIn("secret", line)
 
+    def test_the_request_log_of_the_server_is_switched_off(self):
+        """It writes the address with its query string, and the address of the caller."""
+        root, server, requests = logging.getLogger(), logging.getLogger("uvicorn"), logging.getLogger("uvicorn.access")
+        before = [(logger, logger.handlers[:], logger.propagate, logger.level) for logger in (root, server, requests)]
+        try:
+            for name in ("text", "json"):
+                server.handlers, requests.handlers = [logging.NullHandler()], [logging.NullHandler()]
+                server.propagate = requests.propagate = False
+                with self.subTest(format=name), patch.dict(os.environ, {"LOG_FORMAT": name}):
+                    telemetry.configure_logging()
+                    self.assertFalse(requests.hasHandlers())  # what the server asks before it writes a line
+                    # In JSON, an error that the server reports is written by the formatter that keeps its type only.
+                    self.assertEqual((server.handlers, server.propagate),
+                                     ([], True) if name == "json" else ([server.handlers[0]], False))
+        finally:
+            for logger, handlers, propagate, level in before:
+                logger.handlers, logger.propagate = handlers, propagate
+                logger.setLevel(level)
+
     def test_exported_log_lines_carry_their_trace(self):
         handler = telemetry.ExportedLogs()
         with telemetry.span("work") as work:
@@ -187,6 +227,53 @@ class LogTests(TelemetryCase):
         self.assertEqual((record.body, record.severity_text, dict(record.attributes)),
                          ("Something happened", "WARNING", {"logger": "App.test"}))
         self.assertEqual(record.trace_id, work.get_span_context().trace_id)
+
+
+class ServerTests(unittest.TestCase):
+    """A real server, because its own logging is set up before the application is loaded."""
+
+    def served(self, log_format):
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        server = subprocess.Popen(
+            [sys.executable, "-m", "uvicorn", "tests.shared.served_app:app", "--port", str(port)],
+            cwd=Path(__file__).resolve().parents[2], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+            env={**os.environ, "LOG_FORMAT": log_format, "OTEL_EXPORTER_OTLP_ENDPOINT": "", "PYTHONUNBUFFERED": "1"})
+        try:
+            for attempt in range(150):  # until it listens
+                try:
+                    urlopen(f"http://127.0.0.1:{port}/livez", timeout=5).close()
+                    break
+                except OSError:
+                    if server.poll() is not None or attempt == 149:
+                        raise
+                    time.sleep(0.2)
+            # Each once. A request that is sent again would be written twice.
+            for path in ("/items/a-private-id?email=person@example.com&next=/claims", "/crash?word=searched"):
+                try:
+                    urlopen(f"http://127.0.0.1:{port}{path}", timeout=60).close()
+                except HTTPError:
+                    pass  # the answer of /crash
+        finally:
+            server.terminate()
+            output = server.communicate(timeout=30)[0]
+        return output
+
+    def test_no_line_of_a_running_server_holds_what_was_asked(self):
+        for log_format in ("text", "json"):
+            with self.subTest(format=log_format):
+                output = self.served(log_format)
+                self.assertRegex(output, r"GET /items/\{item_id\} 200 \d+ ms")
+                self.assertRegex(output, r"GET /crash 500 \d+ ms")
+                for private in ("a-private-id", "person@example.com", "next=", "searched", "?", "livez", "127.0.0.1:"):
+                    self.assertNotIn(private, output.replace("http://127.0.0.1", ""))
+        # Still in JSON from the last round: what the server reports is an object too, and the error is its type only.
+        lines = [json.loads(line) for line in output.splitlines() if line.startswith("{")]
+        self.assertEqual([(line["logger"], line["error"]) for line in lines if line.get("error")], [("uvicorn.error", "RuntimeError")])
+        self.assertIn("uvicorn.error", {line["logger"] for line in lines if "error" not in line})
+        self.assertNotIn("what a person sent", output)
+        self.assertNotIn("Traceback", output)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """Starts a separate copy of the application and checks that it keeps working while parts of it are killed.
 
-    python scripts/smoke_test.py --image-tag TAG      # insurance-assistant-english:TAG has to exist
+    python scripts/smoke_test.py --image-tag TAG      # insurance-assistant-english:TAG has to exist; the others are built
     python scripts/smoke_test.py --build              # build it first
     python scripts/smoke_test.py --with replication,observability --report smoke.json --keep
 
@@ -40,6 +40,14 @@ METRICS = ("http_server_request_duration_seconds_bucket", "llm_requests_total", 
            "claims_events_processed_total", "claims_event_duration_seconds_bucket", "claims_queue_messages",
            "claims_outbox_waiting", "claims_outbox_lag_seconds")
 SERVICES = ("insurance-assistant-api", "insurance-assistant-relay", "insurance-assistant-worker")
+# What the API writes about a request, in the text and in the JSON format of its log. A line can begin with a progress
+# bar of a model library, which ends without a line break.
+REQUEST = re.compile(r'App\.access(?::|", "message": ")([^"\n]*)')
+# All of it: a method, a route with the names of its parts in place of their values, a status and a duration.
+ROUTE = re.compile(r"[A-Z_]+ (unmatched|/[A-Za-z0-9_/{}.-]*) \d{3} \d+ ms")
+# How many rows every table of the application holds.
+ROWS = "SELECT " + ", ".join(f"(SELECT count(*) FROM {table})" for table in (
+    "accounts", "sessions", "claim_analyses", "claim_reviews", "outbox_events", "processed_events"))
 
 
 class Failed(Exception):
@@ -50,7 +58,8 @@ class Stack:
     """The Compose project of the test."""
 
     def __init__(self, tag, overlays, port, reuse=False):
-        self.files = ["docker-compose.yml", "deploy/compose/smoke.yml", *(OVERLAYS[name] for name in overlays)]
+        self.files = ["docker-compose.yml", "deploy/compose/backup.yml", "deploy/compose/smoke.yml",
+                      *(OVERLAYS[name] for name in overlays)]
         self.port = port
         # New passwords for every run. A run that continues on earlier volumes has to use the ones they were made with.
         self.secrets = {"POSTGRES_PASSWORD": reuse and earlier("postgres", "POSTGRES_PASSWORD") or secrets.token_hex(16),
@@ -66,6 +75,14 @@ class Stack:
         if check and done.returncode:
             raise Failed(f"docker compose {' '.join(arguments[:4])} failed:\n{done.stderr[-2000:]}")
         return done.stdout
+
+    def attempt(self, *arguments):
+        """A command that may fail: its exit code and everything it wrote."""
+        command = ["docker", "compose", "-p", PROJECT, *(part for name in self.files for part in ("-f", name)),
+                   "--profile", "agents", *arguments]
+        done = subprocess.run(command, cwd=ROOT, env={**os.environ, **self.environment}, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=1800)
+        return done.returncode, done.stdout + done.stderr
 
     def up(self, *services):
         self.compose("up", "-d", "--wait", "--wait-timeout", "600", *services)
@@ -167,6 +184,21 @@ class Load:
     def failures(self, method=None, path=None, since=0.0):
         return [item for item in self.results if item["status"] != 200 and item["at"] >= since
                 and method in {None, item["method"]} and path in {None, item["path"]}]
+
+
+def request_log_problems(api, everything, word):
+    """What is wrong with the request lines, given the logs of the API, the logs of all containers and a word that was
+    sent in a query string and in the path of an address that does not exist."""
+    requests = REQUEST.findall(api)
+    return [problem for problem, found in (
+        ("a request line of the API holds more than a route", [line for line in requests if not ROUTE.fullmatch(line)][:3]),
+        ("the API wrote the word that was sent", word in api),
+        ("a log holds the query string", f"?next={word}" in everything or f"word={word}" in everything),
+        ("the list of claims has no line", not any(line.startswith("GET /claims/analyses 200 ") for line in requests)),
+        ("the address that does not exist has no line", not any(line.startswith("GET unmatched 404 ") for line in requests)),
+        # The line of the server itself, which names the caller and the query string.
+        ("the server wrote request lines of its own", re.search(r'- \\?"(GET|POST|HEAD) /', api)),
+    ) if found]
 
 
 def reads(number):
@@ -505,19 +537,98 @@ class SmokeTest:
         text = json.dumps(found, ensure_ascii=False)
         self.check("the traces hold no text of a claim", not [marker for marker in self.markers() if marker in text])
 
+    def backup_and_restore(self):
+        """A copy of the database, a loss after it, and the way back as docs/operations.md describes it."""
+        backup = ("run", "--rm", "-T", "backup")
+        # In the copy, one analysis waits for a worker: its event is published and no worker runs.
+        self.stack.compose("stop", "worker")
+        status, body = self.submit(1)[0]
+        if status != 202:
+            raise Failed(f"The claim was not accepted: {status}")
+        unfinished = body["id"]
+        self.wait("the event of the claim is published",
+                  lambda: self.stack.sql("SELECT count(*) FROM outbox_events WHERE published_at IS NULL") == "0", 60)
+        before = self.stack.sql(ROWS)
+        waiting = self.stack.sql("SELECT count(*) FROM claim_analyses WHERE status IN ('running', 'finalizing')")
+        started = time.time()
+        made = self.stack.compose(*backup, "once")
+        copy = re.search(r"Copy (\S+): (\d+) bytes, (\d+) tables", made)
+        listed = self.stack.compose(*backup, "list")
+        fresh, _ = self.stack.attempt(*backup, "fresh")
+        self.numbers["backup"] = {"seconds": round(time.time() - started, 1), "bytes": int(copy.group(2)) if copy else None}
+        self.check("a copy of the database is made, read back and listed", copy and copy.group(1) in listed and fresh == 0, made.strip())
+        if not copy:
+            raise Failed("There is no copy to restore")
+        name = copy.group(1)
+
+        # After the copy: the worker analyzes the claim, a person registers, a claim arrives, and decisions are deleted by mistake.
+        self.stack.up(*SCALED)
+        self.settle([unfinished], {"running"}, 240)
+        late, password = Client(self.base), secrets.token_urlsafe(18)
+        late("POST", "/auth/register", {"email": f"late-{self.run_id}@example.com", "password": password})
+        lost = self.submit(1)[0][1]["id"]
+        self.settle([lost], {"running"}, 240)
+        self.stack.sql("DELETE FROM claim_reviews")
+
+        code, output = self.stack.attempt(*backup, "restore", name, "--replace")
+        left = self.stack.sql("SELECT count(*) FROM pg_database WHERE datname <> 'insurance' AND datname LIKE 'insurance\\_%'")
+        self.check("a restore under the running application is refused and changes nothing",
+                   code != 0 and "Nothing was replaced" in output and self.stack.sql("SELECT count(*) FROM claim_reviews") == "0"
+                   and left == "0", output.strip().splitlines()[-1] if output.strip() else code)
+
+        started = time.time()
+        self.stack.compose("stop", "api", "worker", "relay")
+        code, output = self.stack.attempt(*backup, "restore", name, "--replace")
+        after = self.stack.sql(ROWS)
+        kept = self.stack.sql("SELECT count(*) FROM pg_database WHERE datname LIKE 'insurance\\_replaced\\_%'")
+        self.check("with the application stopped, the database is again what it was when the copy was made",
+                   code == 0 and after == before, f"rows {after}" if after == before else f"{before} became {after}: {output[-300:]}")
+        self.check("what the database held before the restore is kept under another name", kept == "1")
+        again = self.stack.compose("run", "--rm", "-T", "relay", "python", "-m", "App.worker", "republish")
+        self.stack.up(*SCALED)
+        self.numbers["restore_seconds"] = round(time.time() - started)
+
+        session = self.claimant("GET", "/auth/session")[0]
+        gone = (late("GET", "/auth/session")[0], Client(self.base)("POST", "/auth/login", {
+            "email": f"late-{self.run_id}@example.com", "password": password})[0], self.reviewer("GET", f"/claims/analyses/{lost}")[0])
+        self.check("the application runs on it: earlier sessions are valid, and what came after the copy is gone",
+                   session == 200 and gone == (401, 401, 404), f"session {session}; late account and claim {gone}")
+        shown = self.settle([unfinished], {"running"}, 240)
+        self.check("the analysis that was unfinished in the copy is published again and analyzed",
+                   waiting != "0" and again.startswith(f"{waiting} events")
+                   and [item["status"] for item in shown.values()] == ["awaiting_review"], again.strip())
+        if "postgres-replica" in self.stack.compose("ps", "--services"):
+            primary = self.stack.sql(ROWS)
+            self.wait("the replica follows", lambda: self.stack.sql(ROWS, "postgres-replica") == primary, 60)
+            self.check("the replica followed the restore", True, f"rows {primary}")
+
     def markers(self):
         return [self.body["description"][:40], "050 123 45 67", self.body["policy_text"][:40], self.body["documents"][0]["text"][:30]]
 
     def privacy(self):
+        # A query string with a word that nothing else writes, to an address that exists and to one that does not.
+        word = f"asked{secrets.token_hex(6)}"
+        for path in (f"/claims/analyses?limit=1&word={word}", f"/nowhere/{word}?next={word}"):
+            self.reviewer("GET", path)
+        try:  # the API writes its line after the answer has left
+            self.wait("the API wrote the line of the last request", lambda: "GET unmatched 404" in self.stack.compose(
+                "logs", "--no-color", "--no-log-prefix", "--since", "2m", "api"), 20)
+        except Failed:
+            pass  # the check below reports it
         logs = self.stack.compose("logs", "--no-color")
         hidden = self.markers() + list(self.passwords.values()) + list(self.stack.secrets.values())
         found = [index for index, marker in enumerate(hidden) if marker in logs]
         self.check("no log holds text of a claim, a password or a secret", not found,
                    f"{len(logs.splitlines())} lines of all containers")
+        api = self.stack.compose("logs", "--no-color", "--no-log-prefix", "api")
+        wrong = request_log_problems(api, logs, word)
+        self.check("no log holds a query string, and the API names routes and not addresses", not wrong,
+                   "; ".join(wrong) or f"{len(REQUEST.findall(api))} request lines of the API")
 
     def run(self, overlays):
         phases = [self.instances, self.balancing, self.accounts, self.search_cache, self.crash_of_an_api_container,
-                  self.rolling_restart, self.jobs, self.database_away, self.cache_away, self.broker_away]
+                  self.rolling_restart, self.jobs, self.database_away, self.cache_away, self.broker_away,
+                  self.backup_and_restore]
         phases += [self.replication] if "replication" in overlays else []
         phases += [self.observability] if "observability" in overlays else []
         print("Starting the stack", flush=True)
@@ -555,7 +666,7 @@ def main():
     try:
         if args.build:
             print("Building the image", flush=True)
-            stack.compose("build", "api", timeout=3600)
+            stack.compose("build", "api", "gateway", "backup", timeout=3600)
         if not args.no_reset:
             stack.compose("down", "--volumes", "--remove-orphans")
         test.run(overlays)

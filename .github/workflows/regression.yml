@@ -84,7 +84,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       # Keep these identical to docker-compose.yml and deploy/compose. A test compares them.
-      NGINX: nginx:1.31.11-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
       COLLECTOR: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
       PROMETHEUS: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
       KUBECONFORM: ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
@@ -95,11 +94,13 @@ jobs:
       - name: Compose files
         run: |
           touch App/.env
-          for overlay in "" replication observability smoke; do
+          for overlay in "" replication observability backup smoke; do
             docker compose -f docker-compose.yml ${overlay:+-f deploy/compose/$overlay.yml} --profile agents config --quiet
           done
       - name: Gateway
-        run: docker run --rm --add-host api:127.0.0.1 -v "$PWD/deploy/nginx/gateway.conf:/etc/nginx/conf.d/default.conf:ro" "$NGINX" nginx -t
+        run: |
+          docker build -t insurance-assistant-gateway:check deploy/nginx
+          docker run --rm --add-host api:127.0.0.1 insurance-assistant-gateway:check nginx -t
       - name: Collector, Prometheus and alert rules
         run: |
           docker run --rm -v "$PWD/deploy/observability:/cfg:ro" "$COLLECTOR" validate --config /cfg/collector.yaml
@@ -107,7 +108,7 @@ jobs:
       - name: Kubernetes manifests
         run: |
           mkdir rendered
-          for name in base jobs overlays/keda overlays/example; do
+          for name in base jobs backup overlays/keda overlays/example; do
             kubectl kustomize "deploy/k8s/$name" > "rendered/$(basename "$name").yaml"
           done
           docker run --rm -v "$PWD/rendered:/manifests:ro" "$KUBECONFORM" -strict -summary -kubernetes-version 1.33.0 \
@@ -115,7 +116,7 @@ jobs:
             -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
             /manifests
   images:
-    # Builds both images and refuses known vulnerabilities that have a fix, and secrets, in them.
+    # Builds the four images and refuses known vulnerabilities that have a fix, and secrets, in them.
     runs-on: ubuntu-latest
     timeout-minutes: 120
     env:
@@ -126,9 +127,11 @@ jobs:
         run: |
           docker build -t insurance-assistant-english:ci --build-arg REVISION=${{ github.sha }} .
           docker build -t insurance-assistant-frontend:ci frontend
+          docker build -t insurance-assistant-gateway:ci deploy/nginx
+          docker build -t insurance-assistant-backup:ci deploy/postgres
       - name: Scan
         run: |
-          for image in insurance-assistant-english:ci insurance-assistant-frontend:ci; do
+          for image in insurance-assistant-english:ci insurance-assistant-frontend:ci insurance-assistant-gateway:ci insurance-assistant-backup:ci; do
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache "$TRIVY" image \
               --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress --timeout 40m "$image"
           done

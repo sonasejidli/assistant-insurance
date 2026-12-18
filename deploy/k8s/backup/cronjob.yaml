@@ -1,0 +1,62 @@
+# Makes a copy of the database, reads it back and deletes the copies that are older than BACKUP_KEEP_DAYS.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: postgres-backup
+spec:
+  schedule: "15 1 * * *"
+  # A copy that takes longer than a day is not overtaken by the next one, and a missed start is made up for within six hours.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 21600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      activeDeadlineSeconds: 7200
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: postgres-backup
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          securityContext:
+            runAsNonRoot: true
+            # The user "postgres" of the image, which owns the folder of the copies.
+            runAsUser: 70
+            runAsGroup: 70
+            fsGroup: 70
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: backup
+              image: insurance-assistant-backup
+              args: ["once"]
+              env:
+                - name: BACKUP_KEEP_DAYS
+                  value: "7"
+              # PGHOST, PGPORT, PGUSER, PGPASSWORD, PGDATABASE, PGSSLMODE and, to encrypt the copies, BACKUP_PASSPHRASE.
+              envFrom:
+                - secretRef:
+                    name: postgres-backup
+              resources:
+                requests: {cpu: 100m, memory: 128Mi}
+                limits: {memory: 512Mi}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              volumeMounts:
+                - name: backups
+                  mountPath: /backups
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: backups
+              persistentVolumeClaim:
+                claimName: postgres-backups
+            - name: tmp
+              emptyDir:
+                sizeLimit: 64Mi

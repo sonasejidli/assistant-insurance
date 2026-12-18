@@ -199,6 +199,9 @@ class MemoryOutbox:
     def waiting(self):
         return len(self.rows), 0.0
 
+    def publish_unfinished(self):
+        return 0
+
 
 class FakePublisher:
     """Takes events, or fails for the event types listed in failing."""

@@ -10,7 +10,7 @@ from psycopg.rows import DictRow, dict_row
 from psycopg.types.json import Jsonb
 
 from App.modules.agents.application.ports import Pending
-from App.modules.agents.domain.events import Envelope, Event, envelope
+from App.modules.agents.domain.events import ClaimSubmitted, Envelope, Event, ReviewRecorded, envelope
 from App.shared.application.errors import StorageFailure
 from App.shared.infrastructure import telemetry
 from App.shared.infrastructure.postgres import Database
@@ -82,3 +82,15 @@ class PostgresOutbox:
                 """SELECT count(*) AS waiting, COALESCE(EXTRACT(EPOCH FROM now() - min(occurred_at)), 0)::float AS lag
                    FROM outbox_events WHERE published_at IS NULL""").fetchone()
         return (row["waiting"], max(0.0, row["lag"])) if row else (0, 0.0)
+
+    def publish_unfinished(self) -> int:
+        with self._open() as db:
+            # The event that a worker has to handle next: the claim for an analysis that runs, the decision for one
+            # that is being finished. One that a worker has handled is left alone.
+            return db.execute(
+                """UPDATE outbox_events e SET published_at = NULL, attempts = 0, next_attempt_at = now(), last_error = NULL
+                   FROM claim_analyses a
+                   WHERE e.aggregate_id = a.id AND e.published_at IS NOT NULL
+                     AND ((a.status = 'running' AND e.type = %s) OR (a.status = 'finalizing' AND e.type = %s))
+                     AND NOT EXISTS (SELECT 1 FROM processed_events p WHERE p.event_id = e.id)""",
+                (ClaimSubmitted.name, ReviewRecorded.name)).rowcount

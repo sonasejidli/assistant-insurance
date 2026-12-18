@@ -214,6 +214,25 @@ class CompleteApplicationTests(DatabaseCase, BrokerCase):
             self.assertEqual(self.wait(client, analysis, "running")["status"], "awaiting_review")
         self.command("health")
 
+    def test_after_a_restore_an_analysis_whose_event_was_delivered_long_ago_runs_again(self):
+        """The copy says that the event was published and the analysis runs. The queue delivered it before the loss."""
+        self.use_model()
+        with TestClient(create_app()) as client:
+            self.sign_in(client, "owner@example.com")
+            analysis = client.post("/claims/analyses", json=BODY).json()["id"]
+            with psycopg.connect(self.url) as db:
+                db.execute("UPDATE outbox_events SET published_at = now()")
+            self.start_relay()
+            self.start_worker()
+            time.sleep(1)
+            self.assertEqual(client.get(f"/claims/analyses/{analysis}").json()["status"], "running")
+
+            self.assertEqual(self.command("republish"), "1 events of unfinished analyses will be published again\n")
+            self.assertEqual(self.wait(client, analysis, "running")["status"], "awaiting_review")
+        # Nothing is left to send, and the analysis that waits for the expert is not started again.
+        self.assertEqual(self.command("republish"), "0 events of unfinished analyses will be published again\n")
+        self.assertEqual(self.rows("SELECT consumer FROM processed_events"), [("analysis",)])
+
     def test_a_decision_is_kept_while_everything_behind_the_api_is_away(self):
         self.use_model()
         stop_relay, stop_worker = self.start_relay(), self.start_worker()

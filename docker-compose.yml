@@ -11,10 +11,11 @@ services:
     restart: unless-stopped
 
   # The entrance to the API. It spreads the requests over all API containers and keeps port 8000 as before.
+  # It is built here and not taken as it comes, so that it holds the security fixes of its system packages.
   gateway:
-    image: nginx:1.31.11-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8
-    volumes:
-      - ./deploy/nginx/gateway.conf:/etc/nginx/conf.d/default.conf:ro
+    image: insurance-assistant-gateway:${IMAGE_TAG:-dev}
+    build:
+      context: ./deploy/nginx
     ports:
       - "8000:8000"
     depends_on:

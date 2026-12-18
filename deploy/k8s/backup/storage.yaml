@@ -1,0 +1,10 @@
+# Where the copies are kept. Use a storage class that is not on the disks of the database, or the copies are lost with it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-backups
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 10Gi

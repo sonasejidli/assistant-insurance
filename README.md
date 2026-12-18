@@ -418,7 +418,7 @@ The API, the workers and the relay keep no state of their own, so each can run i
 docker compose --env-file App/.env --profile agents up -d --scale api=2 --scale worker=2 --scale relay=2
 ```
 
-[docs/operations.md](docs/operations.md) is the guide for running the application: scaling and the number of database connections it needs, the read replica (`deploy/compose/replication.yml`), what happens when a part fails, updating and rolling back, and the monitoring stack with its metrics and alerts (`deploy/compose/observability.yml`). Kubernetes manifests are in [deploy/k8s](deploy/k8s/README.md); they are checked against the schemas and were never applied to a cluster.
+[docs/operations.md](docs/operations.md) is the guide for running the application: scaling and the number of database connections it needs, the read replica (`deploy/compose/replication.yml`), what happens when a part fails, copies of the database and restoring one (`deploy/compose/backup.yml`), updating and rolling back, and the monitoring stack with its metrics and alerts (`deploy/compose/observability.yml`). Kubernetes manifests are in [deploy/k8s](deploy/k8s/README.md); they are checked against the schemas and were never applied to a cluster.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -545,7 +545,7 @@ frontend/            React interface
 evaluation/          Benchmarks, reviews and answer scoring
 data/                Legal documents and source versions
 tests/               Tests, in one folder per module and layer
-deploy/              Gateway, read replica, monitoring and smoke-test overlays for Compose, and Kubernetes manifests
+deploy/              Gateway, read replica, backup, monitoring and smoke-test overlays for Compose, and Kubernetes manifests
 scripts/             Smoke test and load test of the running application
 docs/operations.md   How to run, scale, fail over, update and monitor
 Dockerfile           Application image definition

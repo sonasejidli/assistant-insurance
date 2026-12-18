@@ -24,7 +24,8 @@ browser ── frontend (nginx) ── gateway (nginx) ──┬── api ─�
 | `relay` | `python -m App.worker relay` | None | Yes. Each reserves its events with `FOR UPDATE SKIP LOCKED`. |
 | `migrate` | `python -m App.migrate` | — | Runs once per release and ends. Never part of an API start. |
 | `prepare_index` | `python -m App.prepare_index` | — | Runs once per release and ends. The API never builds the index. |
-| `gateway` | nginx | None | One in Compose. On Kubernetes the Service does its work. |
+| `gateway` | nginx, built from `deploy/nginx` with its configuration inside | None | One in Compose. On Kubernetes the Service does its work. |
+| `backup` | `backup.sh every`, built from `deploy/postgres`. Only with `deploy/compose/backup.yml` | The copies of the database, on its volume | One. A second one would wait for the first. |
 
 Workers, relay and RabbitMQ belong to claim analysis and exist only with `AGENTS_ENABLED=1` and the Compose profile `agents`.
 
@@ -129,6 +130,7 @@ api × 8 + workers × 8 + relays × 4 + a reserve for migrations, monitoring and
 
 - Compose with 2 API containers, 2 workers and 1 relay: 16 + 16 + 4 = 36. The default of PostgreSQL (100) is enough.
 - Measured in the smoke test with 2 of each: at most 6 per worker, 5 per API container and 3 per relay, 22 in all.
+- A copy of the database ([Back up and restore](#back-up-and-restore)) uses one more while it is made, out of the reserve.
 - Kubernetes at the largest numbers in `deploy/k8s` (6 API, 6 + 3 workers, 2 relays): **128** <!-- connections: primary=128 --> to the primary and **24** <!-- connections: replica=24 --> to the replica. That is more than the default of 100. Raise `max_connections` to 150, or set `DB_POOL_SIZE=2` (then 82), before scaling that far. A test compares these numbers with the settings and the manifests.
 
 Do not put a pooler in **transaction** mode (PgBouncer `pool_mode=transaction`, or a managed proxy that works that way) in front of the workers. The advisory lock belongs to a session, and in transaction mode the next statement may run in another session, so two workers could analyze the same claim. Session mode is fine but saves nothing over the pools the application already has.
@@ -182,6 +184,68 @@ Compose runs one of each stateful service on one computer. That is not high avai
 
 **Gateway.** One nginx container is a single point of failure in Compose. On Kubernetes the Service and the Ingress controller replace it.
 
+## Back up and restore
+
+Claims, decisions, the audit trail, accounts, sessions, the events and the progress of the agents exist only in PostgreSQL. The search index does not need a copy: `prepare_index` builds it again from the texts. Redis is a cache.
+
+**What you get.** `deploy/compose/backup.yml` adds a container that makes a copy of the whole database every 24 hours and keeps seven days of them. A copy is one consistent moment (`pg_dump`, custom format). Before it is kept it is read back completely, and only then are older copies deleted, so a database that cannot be copied never costs the copies there are.
+
+**What you do not get.** A restore brings back the moment of the copy. Everything after it is lost: with the defaults up to a day of claims and decisions. If that is too much, shorten the interval, and for a way back to any second use the point-in-time recovery of a managed PostgreSQL or WAL archiving (pgBackRest, Barman). Neither is part of this repository. The read replica is not a backup: a deleted row is deleted there a moment later.
+
+```sh
+C="docker compose --env-file App/.env -f docker-compose.yml -f deploy/compose/backup.yml"   # add --profile agents if you use it
+$C up -d --build             # also starts the container that makes the copies
+$C run --rm backup once      # a copy now, for example before an update
+$C run --rm backup list
+```
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `BACKUP_INTERVAL_HOURS` | 24 | Time between two copies. It is the most you can lose. |
+| `BACKUP_KEEP_DAYS` | 7 | Copies older than this are deleted after the next good copy. |
+| `BACKUP_PASSPHRASE` | unset | With it every copy is encrypted (AES-256, gpg) and can only be read with it. Keep it somewhere else than the copies: without it they are worthless. |
+| `BACKUP_PATH` | the volume `postgres-backups` | A folder for the copies instead. It has to be writable by user 70. |
+
+- **Carry the copies away.** By default they are in a Docker volume on the same computer as the database. That protects against a mistake, a bad update or a damaged table, and not against the loss of the computer or its disk. Point `BACKUP_PATH` at storage that is elsewhere, or copy the files away (`docker compose cp backup:/backups ./somewhere`).
+- **A copy is as sensitive as the database.** It holds the text of every claim, e-mail addresses and the hashes of passwords. Set `BACKUP_PASSPHRASE` before copies leave the computer.
+- **Watch it.** The container is `unhealthy` in `docker compose ps` when the newest copy is older than two intervals. Nothing sends that anywhere: there is no Alertmanager here.
+- A copy needs one more connection to the primary while it is made, and reads without blocking writes. Do not run `migrate` at the same moment.
+
+### Restore
+
+Try this before you need it. Without `--replace` the copy is loaded into a new database next to the one in use, which changes nothing for the application and shows that the copy can be read and how long it takes:
+
+```sh
+$C run --rm backup restore database-20261218T011500Z.dump
+```
+
+To go back to a copy:
+
+```sh
+# 1. Stop what uses the database. PostgreSQL refuses the next step while anything is connected.
+$C stop api worker relay
+# 2. Load the copy and put it in the place of the database. What the database held is kept as insurance_replaced_<time>.
+$C run --rm backup restore database-20261218T011500Z.dump --replace
+# 3. Only with claim analysis: let the relay publish the events of unfinished analyses again.
+$C run --rm relay python -m App.worker republish
+# 4. Start. The migrations run first, in case the copy is from an older release.
+$C up -d
+# 5. When everything works, remove the old database. The restore printed its name.
+$C exec postgres psql -U insurance -d postgres -c 'DROP DATABASE "insurance_replaced_<time>"'
+```
+
+What to expect afterwards:
+
+- **Step 2 is all or nothing.** The copy is loaded into a new database first, its tables are counted, and then both names change in one transaction. If anything fails before that, the database in use is as it was. Nothing in the script deletes it; step 5 is yours.
+- **Step 3 is why analyses do not get stuck.** The copy says "published" for events that the queues delivered long ago, to workers whose results are now gone. `republish` makes the relay send the event of every analysis that still runs or is being finished. An event is handled once, so sending one twice does no harm.
+- Claims and decisions made after the copy are gone, and so are accounts created after it. People who signed in before the copy stay signed in.
+- Events of claims that no longer exist may still be in a queue. Workers refuse them and they end among the dead letters: `python -m App.worker dlq list`. Do not replay those.
+- The read replica follows the restore by itself.
+- Roles and passwords of the server are not in a copy. For a new server, create the account of the application first (Compose does). Restore into the same PostgreSQL version or a newer one.
+- The disk needs room for the database twice until step 5.
+
+On Kubernetes, `deploy/k8s/backup` holds the same as a CronJob with a volume, and a template of a restore Job: see [deploy/k8s/README.md](../deploy/k8s/README.md#back-up-and-restore).
+
 ## Update and roll back
 
 ```sh
@@ -219,9 +283,21 @@ Jaeger is on http://127.0.0.1:16686 and Prometheus on http://127.0.0.1:9090. Bot
 
 **Traces.** One trace leads from the request of the browser through the outbox, the relay and RabbitMQ to the worker and its agents, model calls and database transactions. The trace context is saved in the outbox and travels in the `traceparent` header of the message. A decision of the expert is a trace of its own and has the same `correlation_id` (the id of the analysis) as the analysis.
 
-**Logs.** `LOG_FORMAT=json` writes one object per line with `trace_id`, `span_id` and, in workers, `correlation_id`.
+**Logs.** `LOG_FORMAT=json` writes one object per line with `trace_id`, `span_id` and, in workers, `correlation_id`. Use it in production: in the text format, a request that ends in an unexpected error prints the error with its text, which can hold what a person sent. In JSON only the type of the error is written.
 
-**What traces, metrics and the JSON logs never hold:** the text of a question, a claim, a contract or an answer, e-mail addresses, the query string of a request, and the text of an exception (only its type). The access log of the web server (uvicorn) is older than this work and still writes the path of every request with its query string; search words and claims travel in the body, not there. Spans name the route (`POST /claims/analyses`), not the address that was asked. The telemetry that the web framework would add by itself is switched off, because it records query strings and the values of refused requests.
+**Request lines.** Three places write one line per request, and none writes the query string:
+
+| Where | A line holds | Never |
+| --- | --- | --- |
+| API (`App.access`) | Method, route as a pattern, status, duration: `GET /claims/analyses/{analysis_id} 200 12 ms` | The query string, the values in the path, the address of the caller. Health probes write no line. |
+| Gateway | Address of the caller, method, path, status, the API container that answered | The query string, the page the person came from, the browser |
+| Frontend nginx | Address of the caller, method, path, status | The same |
+
+The request log of the web server itself (uvicorn) is switched off, because it writes the query string and the caller. nginx repeats the whole first line of a request, query string included, in every message about that request (an API container that could not be reached, a body that was too large). Those messages are therefore limited to critical ones in both proxies; a failed request is still in the request line with its status, and the gateway line names the container and what it answered. An Ingress controller in front has a log of its own, which is yours to configure.
+
+Lines about outgoing requests (`HTTP Request: POST http://qdrant:6333/...`) name the address that the application called. It puts nothing a person sent into those addresses, and keys travel in headers.
+
+**What traces, metrics and the JSON logs never hold:** the text of a question, a claim, a contract or an answer, e-mail addresses, the query string of a request, and the text of an exception (only its type). Spans name the route (`POST /claims/analyses`), not the address that was asked. The telemetry that the web framework would add by itself is switched off, because it records query strings and the values of refused requests.
 
 ### Metrics and alerts
 
@@ -274,38 +350,40 @@ Read this before switching content on: masking by pattern does not recognize nam
 | Check | Command | When it runs |
 | --- | --- | --- |
 | Unit and integration tests, including the replica and Redis-down tests | `python -B -m unittest discover -s tests` | CI, every push |
-| Deployment files (Compose, gateway, alert rules, Kubernetes, connection numbers) | `python -m unittest tests.test_deployment` | CI, every push |
+| Deployment files (Compose, gateway, backup, alert rules, Kubernetes, connection numbers) | `python -m unittest tests.test_deployment` | CI, every push |
 | Compose, nginx, collector, Prometheus rules; kubeconform on the rendered manifests | job `deployment` | CI, every push |
 | Image build and Trivy scan (fixable HIGH and CRITICAL, secrets) | job `images` | CI, every push |
 | Smoke test | `python scripts/smoke_test.py --build --with replication,observability` | CI on pull requests and by hand |
 | Load test | see below | By hand |
 
-When Trivy fails because the base image got a fix, rebuild: both Dockerfiles install the system updates of the day. When it names a Python package, raise it in `App/requirements.lock` (README, "Updating dependencies").
+All four images are built here and scanned: the application, the frontend, the gateway and the one that makes the copies of the database. When Trivy fails because a base image got a fix, rebuild: each Dockerfile installs the system updates of the day. The gateway used to run the nginx image as it comes, which had nine fixable HIGH findings in busybox; built this way it has none. When it names a Python package, raise it in `App/requirements.lock` (README, "Updating dependencies").
 
 ### Smoke test
 
-`scripts/smoke_test.py` starts a separate Compose project (`ia-smoke`) with invented data and a stand-in for the model provider, so it costs nothing and sends nothing out. It kills an API container, a worker and a relay while requests and analyses run, stops and replaces an API container, restarts PostgreSQL, and stops Redis and RabbitMQ, and checks after each step that nothing was lost or done twice. The last run:
+`scripts/smoke_test.py` starts a separate Compose project (`ia-smoke`) with invented data and a stand-in for the model provider, so it costs nothing and sends nothing out. It kills an API container, a worker and a relay while requests and analyses run, stops and replaces an API container, restarts PostgreSQL, stops Redis and RabbitMQ, makes a copy of the database and restores it after data was lost, and checks after each step that nothing was lost or done twice. The last run:
 
-Run of 18 December 2026 with `--with replication,observability`: **36 checks passed, none failed.**
+Run of 19 December 2026 with `--with replication,observability`: **44 checks passed, none failed.**
 
 | Step | Result |
 | --- | --- |
 | Start | 2 API containers, 2 workers and 2 relays, without root on a read-only file system; migrations ran once as a job |
 | Gateway | 40 requests were answered by both API containers; a session created on one is valid on the other |
-| Search cache | First search 15 s, the same search afterwards 30 ms, from either container |
-| An API container is killed | 1512 requests in 22 s. Of the requests that are safe to repeat, 0 failed; the slowest took 0.4 s. 1 search that the killed container was working on failed with 502 and was not sent again |
-| An API container is stopped and replaced | 7309 requests, 2989 of them `POST`: 0 failed |
-| A worker and a relay are killed during 8 analyses | All 8 claims analyzed after 21 s. Each agent ran once per claim; only the step the killed worker was in ran again (2 of 42 model calls) |
+| Search cache | First search 13 s, the same search afterwards 7 ms, from either container |
+| An API container is killed | 1701 requests. Of the 1697 that are safe to repeat, 0 failed; the slowest took 1.5 s. 1 search that the killed container was working on failed with 502 and was not sent again |
+| An API container is stopped and replaced | 6746 requests, 2689 of them `POST`: 0 failed |
+| A worker and a relay are killed during 8 analyses | All 8 claims analyzed after 36 s. Each agent ran once per claim; only the step the killed worker was in ran again (2 of 42 model calls) |
 | Decisions | 8 decisions made final; a second decision is refused with 409 and one by the claimant with 403 |
 | Ledger | Every claim once, one decision each, outbox and all 10 queues empty, every event handled exactly once |
-| PostgreSQL away for 17 s | 8 requests that need it failed (answered 500); `/health` and `/readyz` kept answering; normal 3.1 s after it was back; workers and relays reconnected |
+| PostgreSQL away for 17 s | 6 requests that need it failed (answered 500); `/health` and `/readyz` kept answering; normal as soon as it was back; workers and relays reconnected |
 | Redis stopped | Search gives the same answer; the cache is used again after Redis is back |
 | RabbitMQ stopped | A claim is accepted and waits in the outbox; analyzed once the broker is back |
+| Copy of the database | Made and read back in 5 s: 12 tables, with one analysis in it that no worker had started |
+| Restore | After the copy an account and a claim were added and all decisions deleted. A restore under the running application was refused and changed nothing. With the application stopped, every table had the rows of the copy again; the late account and claim were gone and earlier sessions still valid; the database from before was kept under another name; the unfinished analysis was published again and analyzed; the replica followed. 40 s from stopping the application to running again |
 | Read replica | Streaming; lists complete; lists still answered with the replica stopped |
-| Monitoring | 11 of 11 expected metrics in Prometheus, 3550 of 3621 searches counted as cache hits, 14 alert rules loaded, one trace from the request to the worker's model calls |
-| Privacy | No text of a claim, password or secret in the traces or in 93,278 log lines of all containers |
+| Monitoring | 11 of 11 expected metrics in Prometheus, 2536 of 2547 searches counted as cache hits, 14 alert rules loaded, one trace from the request to the worker's model calls |
+| Privacy | No text of a claim, password or secret in the traces or in 24,555 log lines of all containers. A word sent in a query string is in no log; all 8,337 request lines of the API name a route and nothing else |
 
-The whole run takes about 20 minutes, most of it for building the search index. The stand-in answers every model call after one second, so the times say nothing about a real model.
+The whole run takes 25 to 40 minutes, most of it for building the search index. The stand-in answers every model call after one second, so the times say nothing about a real model. The database of the test is small (30 kB as a copy): the times of a copy and a restore say that the steps work, not how long they take with real data.
 
 ### Load test
 
@@ -338,6 +416,6 @@ Read it as a reference for "did a change make it slower", not as a capacity stat
 - **Langfuse was tested against the SDK with captured output, not against a Langfuse server.**
 - **No rate limiting** on sign-in, questions or claims, at the gateway or in the application.
 - **TLS** ends in front of the application (Ingress or your own proxy). The Compose file serves plain HTTP on the computer.
-- **Backups** of PostgreSQL are not part of this repository. Claims, decisions and the audit trail exist only there.
+- **Backups are copies at intervals, on the same computer unless you move them.** Up to a day of work is lost with the defaults, there is no recovery to a point in time, and a failed copy shows only as an unhealthy container. A restore was exercised with Compose in the smoke test, never on a managed PostgreSQL or a cluster.
 - **Old rows** in `outbox_events` and `processed_events` are never removed.
 - **The baseline** is from one computer and excludes the language model.

@@ -5,6 +5,7 @@
     python -m App.worker status                   show what waits, what is tried again and what was given up
     python -m App.worker dlq list                 show the events that were given up
     python -m App.worker dlq replay               send them to their queue again
+    python -m App.worker republish                after a restore of the database: publish the events of unfinished analyses again
     python -m App.worker health                   exit with 0 if the process in this container showed life lately
 
 analysis and relay run until they are stopped. Stopping lets the work in progress finish.
@@ -50,7 +51,7 @@ def health():
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("analysis", "relay", "status", "health"):
+    for name in ("analysis", "relay", "status", "health", "republish"):
         commands.add_parser(name)
     dlq = commands.add_parser("dlq")
     dlq.add_argument("action", choices=("list", "replay"))
@@ -70,6 +71,8 @@ def main():
             show(agents.Operations().status())
         elif args.command == "health":
             health()
+        elif args.command == "republish":
+            print(f"{agents.Operations().publish_unfinished()} events of unfinished analyses will be published again")
         else:
             dead_letters(args)
     except ValueError as exc:  # a wrong setting

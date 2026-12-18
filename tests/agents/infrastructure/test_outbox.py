@@ -94,6 +94,31 @@ class PostgresOutboxTests(DatabaseCase):
         self.assertFalse(set(first) & set(second))
         self.assertTrue(all(row[1] for row in self.rows()))
 
+    def test_after_a_restore_the_events_of_unfinished_analyses_are_published_again(self):
+        """A restored database says "published" for events that the queues delivered long ago and whose effect is gone."""
+        def decided(name):
+            return ReviewRecorded(aggregate_id=name, correlation_id=name, event_id=f"decision-{name}", action="approve")
+        analyses = {"runs": "running", "handled": "running", "waits": "awaiting_review", "finishing": "finalizing",
+                    "done": "completed", "failed": "failed"}
+        with psycopg.connect(self.url) as db:
+            for name, status in analyses.items():
+                db.execute("INSERT INTO claim_analyses VALUES (%s, 'one@example.com', %s, '{}', NULL, now(), now())", (name, status))
+            # A worker handled this event, and only its last statement is missing from the copy.
+            db.execute("INSERT INTO processed_events (consumer, event_id) VALUES ('analysis', 'event-handled')")
+        self.write(*(self.submitted(name) for name in analyses), decided("finishing"), decided("done"), self.submitted("not-yet"))
+        with self.outbox.batch(20) as batch:
+            for item in batch.events:
+                if item.event.event_id == "event-runs":
+                    batch.postponed(item.event.event_id, 0, "broker away")
+                if item.event.aggregate_id != "not-yet":
+                    batch.published(item.event.event_id)
+
+        self.assertEqual(self.outbox.publish_unfinished(), 2)
+        with self.outbox.batch(20) as batch:
+            self.assertEqual(sorted((item.event.event_id, item.attempts) for item in batch.events),
+                             [("decision-finishing", 0), ("event-not-yet", 0), ("event-runs", 0)])
+        self.assertEqual(self.outbox.publish_unfinished(), 0)  # they wait already
+
     def test_the_lag_is_the_age_of_the_oldest_waiting_event(self):
         self.assertEqual(self.outbox.waiting(), (0, 0.0))
         self.write(self.submitted("a1", 90), self.submitted("a2", 20))

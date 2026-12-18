@@ -110,7 +110,8 @@ class Operations:
 
     def __init__(self):
         self.broker = Broker(settings.broker_url, settings.retry_policy)
-        self.pipeline = Pipeline(PostgresOutbox(open_database(pooled=False)), self.broker.depths, settings.metrics_seconds)
+        self.outbox = PostgresOutbox(open_database(pooled=False))
+        self.pipeline = Pipeline(self.outbox, self.broker.depths, settings.metrics_seconds)
 
     def status(self) -> dict[str, Any]:
         settings.check_events()
@@ -123,6 +124,10 @@ class Operations:
     def replay(self, queue: str, limit: int, event_id: str | None = None) -> int:
         settings.check_events()
         return self.broker.replay(queue_named(queue), limit, event_id)
+
+    def publish_unfinished(self) -> int:
+        settings.check_events()
+        return self.outbox.publish_unfinished()
 
 
 def configure_logging() -> None:

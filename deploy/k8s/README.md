@@ -6,6 +6,7 @@ Optional. Docker Compose stays the way to run the application on one computer; t
 deploy/k8s/
   base/                 API, workers per queue, relay, frontend, Ingress, policies, settings
   jobs/                 migrate and prepare-index, run once per release before the rollout
+  backup/               optional: a copy of the database every night, and a template of a restore
   overlays/keda/        base + workers scaled by queue length (needs KEDA)
   overlays/example/     what an installation sets: images, host, settings
   secret.example.yaml   the keys of the Secret; never applied by kustomize
@@ -54,6 +55,29 @@ The jobs read the ConfigMap, which step 3 creates. For the very first installati
 3. Apply the overlay. Kubernetes replaces the containers one at a time.
 
 To roll back, `kubectl -n insurance-assistant rollout undo deployment/api deployment/worker-analysis deployment/worker-finalization deployment/relay`, or apply the previous tag. Leave the database as it is: older code ignores the added columns. [docs/operations.md](../../docs/operations.md#update-and-roll-back) covers the index.
+
+## Back up and restore
+
+A managed PostgreSQL has backups of its own that reach back to any second. Use those first. `deploy/k8s/backup` is a second way back that does not depend on the provider: a CronJob that makes a copy of the database every night at 01:15 UTC on a volume, reads it back and keeps seven days. [docs/operations.md](../../docs/operations.md#back-up-and-restore) says what a copy holds and what a restore loses.
+
+```sh
+kubectl -n insurance-assistant create secret generic postgres-backup --from-literal=PGHOST=... # see backup/secret.example.yaml
+kubectl apply -k deploy/k8s/backup          # set the image and its tag in backup/kustomization.yaml first
+kubectl -n insurance-assistant create job --from=cronjob/postgres-backup backup-now     # a copy now
+kubectl -n insurance-assistant logs job/backup-now                                      # prints the name of the copy
+```
+
+Give the volume a storage class that is not on the disks of the database, and set `BACKUP_PASSPHRASE` in the Secret: a copy holds everything the database holds. A failed run is a failed Job; alert on it with what the cluster has (for example `kube_job_failed` of kube-state-metrics).
+
+To restore, copy `backup/restore.example.yaml`, put the name of a copy into its arguments, and apply it. As it is, it loads the copy into a new database next to the one in use, which is the way to try a restore. To go back to a copy:
+
+1. Scale to zero what uses the database, and wait until the pods are gone: `kubectl -n insurance-assistant scale deployment api worker-analysis worker-finalization relay --replicas=0`. With KEDA, pause the ScaledObjects first (annotation `autoscaling.keda.sh/paused-replicas: "0"`), or it starts the workers again.
+2. Add `"--replace"` to the arguments and apply the Job. PostgreSQL refuses it while anything is connected, and then nothing is changed. What the database held is kept under the name the Job prints.
+3. Run the `migrate` job, then scale up again or apply the overlay.
+4. Only with claim analysis: `kubectl -n insurance-assistant exec deploy/relay -- python -m App.worker republish`. It lets the events of unfinished analyses be published again; until then those analyses wait.
+5. Drop the old database when everything works.
+
+None of this was run on a cluster.
 
 ## Check the files
 

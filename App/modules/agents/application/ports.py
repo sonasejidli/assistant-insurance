@@ -152,5 +152,13 @@ class Outbox(Protocol):
         """How many events wait, and the age of the oldest in seconds."""
         ...
 
+    def publish_unfinished(self) -> int:
+        """Let the relay publish once more the events of analyses that still wait for a worker. Returns how many.
+
+        For a database that was restored from a copy: it says "published" for events whose effect it no longer holds,
+        and the queues may have delivered them long ago. An event has an effect once, so one that arrives twice does no harm.
+        """
+        ...
+
 
 StepLog = Callable[[str, Step], None]

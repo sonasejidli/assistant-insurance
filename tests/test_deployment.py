@@ -20,6 +20,8 @@ DEPLOY = ROOT / "deploy"
 K8S = DEPLOY / "k8s"
 # Kubernetes at its largest, as the autoscalers in the manifests allow it.
 LARGEST = {"api": 6, "worker-analysis": 6, "worker-finalization": 3, "relay": 2}
+# The images this repository builds.
+BUILT = ("Dockerfile", "frontend/Dockerfile", "deploy/nginx/Dockerfile", "deploy/postgres/Dockerfile")
 
 
 def text(path):
@@ -58,6 +60,8 @@ def workloads(folder=K8S):
     for name, item in documents(folder):
         if item["kind"] in {"Deployment", "Job"}:
             yield name, item["kind"], item["metadata"]["name"], item["spec"]["template"]["spec"], item
+        elif item["kind"] == "CronJob":
+            yield name, item["kind"], item["metadata"]["name"], item["spec"]["jobTemplate"]["spec"]["template"]["spec"], item
 
 
 class GatewayTests(unittest.TestCase):
@@ -84,11 +88,22 @@ class GatewayTests(unittest.TestCase):
                 self.assertRegex(gateway, setting)
 
     def test_the_logs_of_the_gateways_hold_no_query_strings(self):
-        for path in ("deploy/nginx/gateway.conf", "deploy/k8s/base/frontend-nginx.yaml"):
+        """Neither the address as it was sent nor the page the person came from, which has a query string of its own."""
+        for path in ("deploy/nginx/gateway.conf", "frontend/nginx.conf", "deploy/k8s/base/frontend-nginx.yaml"):
             with self.subTest(path=path):
-                formats = re.findall(r"log_format[^;]+;", text(path))
+                config = directives(path)
+                formats = dict(re.findall(r"log_format (\w+) ([^;]+);", config))
                 self.assertTrue(formats)
-                self.assertFalse(any(word in line for line in formats for word in ("$request ", '$request"', "$args", "$request_uri", "$query_string")))
+                for line in formats.values():
+                    for word in ("$request ", "$request'", '$request"', "$args", "$request_uri", "$query_string", "$http_referer"):
+                        self.assertNotIn(word, line)
+                # The format that nginx brings writes them, and it is used wherever no other is named.
+                written = re.findall(r"access_log (\S+)(?: (\w+))?;", config)
+                self.assertTrue(any(target != "off" for target, _ in written))
+                for target, name in written:
+                    self.assertTrue(target == "off" or name in formats, (target, name))
+                # Messages about a request repeat its first line, query string included.
+                self.assertRegex(config, r"server \{[^}]*error_log \S+ crit;")
 
 
 class ComposeTests(unittest.TestCase):
@@ -119,13 +134,30 @@ class ComposeTests(unittest.TestCase):
                 if image is None:
                     continue
                 with self.subTest(file=path, service=name):
-                    if image.startswith("insurance-assistant-english:"):
-                        self.assertEqual(image, "insurance-assistant-english:${IMAGE_TAG:-dev}")
+                    if image.startswith("insurance-assistant-"):  # built here, and named after the release
+                        self.assertRegex(image, r"^insurance-assistant-(english|gateway|backup):\$\{IMAGE_TAG:-dev\}$")
                     else:
                         self.assertRegex(image, r"^[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}$")
         self.assertNotIn(":latest", text("docker-compose.yml"))
-        for line in re.findall(r"(?m)^FROM .+$", text("Dockerfile") + text("frontend/Dockerfile")):
-            self.assertRegex(line, r"@sha256:[0-9a-f]{64}")
+        for path in BUILT:
+            for line in re.findall(r"(?m)^FROM .+$", text(path)):
+                with self.subTest(file=path):
+                    self.assertRegex(line, r"@sha256:[0-9a-f]{64}")
+
+    def test_every_image_that_is_built_takes_the_security_fixes_and_is_scanned(self):
+        """A pinned base image never changes, so without this step a fix of a system package would never arrive."""
+        workflow = text(".github/workflows/regression.yml")
+        for path in BUILT:
+            with self.subTest(file=path):
+                self.assertRegex(text(path), r"apt-get upgrade -y|apk upgrade --no-cache")
+        for image in ("english", "frontend", "gateway", "backup"):
+            with self.subTest(image=image):
+                self.assertRegex(workflow, rf"for image in [^\n]*insurance-assistant-{image}:ci")
+        self.assertIn("--severity HIGH,CRITICAL --ignore-unfixed --exit-code 1", workflow)
+        # Nothing that serves requests runs an image as it comes from a registry.
+        self.assertEqual(self.services["gateway"]["build"], {"context": "./deploy/nginx"})
+        self.assertNotIn("volumes", self.services["gateway"])
+        self.assertIn("COPY gateway.conf /etc/nginx/conf.d/default.conf", text("deploy/nginx/Dockerfile"))
 
     def test_ci_checks_with_the_images_that_run(self):
         """An image that CI and Compose both name is the same one, version and content."""
@@ -134,7 +166,7 @@ class ComposeTests(unittest.TestCase):
         for path in ["docker-compose.yml", *(item.relative_to(ROOT).as_posix() for item in (DEPLOY / "compose").glob("*.yml"))]:
             used.update(re.findall(pinned, text(path)))
         ci = dict(re.findall(pinned, text(".github/workflows/regression.yml")))
-        self.assertLessEqual({"nginx", "otel/opentelemetry-collector-contrib", "prom/prometheus", "aquasec/trivy",
+        self.assertLessEqual({"otel/opentelemetry-collector-contrib", "prom/prometheus", "aquasec/trivy",
                               "ghcr.io/yannh/kubeconform"}, set(ci))
         for name in set(ci) & set(used):
             with self.subTest(image=name):
@@ -316,6 +348,79 @@ class KubernetesTests(unittest.TestCase):
                 self.assertTrue(value == "" or "USER:PASSWORD@" in value)
         settings = dict(documents(K8S / "base"))["base/configmap.yaml"]["data"]
         self.assertFalse([name for name in settings if re.search(r"KEY|PASSWORD|SECRET|DATABASE_URL|RABBITMQ_URL", name)])
+
+
+class BackupTests(unittest.TestCase):
+    """Copies of the database and the way back from one. scripts/smoke_test.py runs both against a real stack."""
+
+    def setUp(self):
+        self.script = text("deploy/postgres/backup.sh")
+        self.service = compose("deploy/compose/backup.yml")["services"]["backup"]
+
+    def test_the_programs_that_copy_are_never_older_than_the_server(self):
+        server = compose("docker-compose.yml")["services"]["postgres"]["image"]
+        self.assertIn(f"FROM {server}\n", text("deploy/postgres/Dockerfile"))
+
+    def test_the_container_runs_without_root_and_writes_only_the_copies(self):
+        dockerfile = text("deploy/postgres/Dockerfile")
+        self.assertRegex(dockerfile, r"(?m)^USER postgres$")
+        self.assertIn("rm /usr/local/bin/gosu", dockerfile)
+        self.assertIs(self.service["read_only"], True)
+        self.assertEqual((self.service["cap_drop"], self.service["security_opt"]), (["ALL"], ["no-new-privileges:true"]))
+        self.assertEqual(self.service["volumes"], ["${BACKUP_PATH:-postgres-backups}:/backups"])
+        self.assertEqual(self.service["healthcheck"]["test"], ["CMD", "backup.sh", "fresh"])
+        # A script with Windows line endings does not start in the container.
+        self.assertNotIn(b"\r", (ROOT / "deploy/postgres/backup.sh").read_bytes())
+        self.assertRegex(text(".gitattributes"), r"(?m)^deploy/\*\* text eol=lf$")
+
+    def test_no_password_is_an_argument_of_a_program(self):
+        """Arguments can be read by every user of the computer. PostgreSQL and gpg take what is secret another way."""
+        self.assertEqual({name for name in self.service["environment"] if name.startswith("PG")},
+                         {"PGHOST", "PGUSER", "PGPASSWORD", "PGDATABASE"})
+        self.assertNotIn("command", self.service)
+        self.assertNotRegex(self.script, r"--dbname|postgres(ql)?://|DATABASE_URL")
+        self.assertNotRegex(self.script, r"--passphrase[ =]")
+        self.assertIn('--passphrase-file "$PASS"', self.script)
+
+    def test_a_copy_is_read_back_before_older_ones_are_deleted(self):
+        made = self.script[self.script.index("\nmake() {"):self.script.index("\nonce() {")]
+        steps = [made.index(step) for step in ("pg_dump --format=custom", 'pg_restore --file=/dev/null', 'mv "$part"', "-exec rm -f")]
+        self.assertEqual(steps, sorted(steps))
+        self.assertIn("set -eu\nset -o pipefail\numask 077\n", self.script)
+
+    def test_a_restore_never_deletes_the_database_in_use(self):
+        dropped = [line.strip() for line in self.script.splitlines() if "DROP DATABASE" in line]
+        executed = [line for line in dropped if not line.startswith("echo ")]
+        # Only the database that the restore itself created a moment ago, when it could not be completed.
+        self.assertEqual(executed, ["""printf '\\\\connect "%s"\\nDROP DATABASE IF EXISTS "%s";\\n' "$MAINTENANCE" "$1" | sql || true"""])
+        self.assertEqual(re.findall(r'discard "\$(\w+)"', self.script), ["new", "new", "new"])
+        self.assertRegex(self.script, r'(?s)BEGIN;.*ALTER DATABASE "%s" RENAME TO "%s";.*ALTER DATABASE "%s" RENAME TO "%s";\\nCOMMIT;')
+
+    def test_kubernetes_makes_one_copy_at_a_time_and_restores_only_by_hand(self):
+        objects = dict(documents(K8S / "backup"))
+        job = objects["backup/cronjob.yaml"]
+        self.assertEqual((job["spec"]["concurrencyPolicy"], job["spec"]["jobTemplate"]["spec"]["template"]["spec"]["containers"][0]["args"]),
+                         ("Forbid", ["once"]))
+        listed = yaml.safe_load(text("deploy/k8s/backup/kustomization.yaml"))["resources"]
+        self.assertEqual(listed, ["storage.yaml", "cronjob.yaml"])
+        restore = objects["backup/restore.example.yaml"]["spec"]["template"]["spec"]["containers"][0]["args"]
+        self.assertEqual(restore, ["restore", "REPLACE_WITH_THE_NAME_OF_A_COPY"])  # next to the database in use unless someone adds --replace
+        secret = objects["backup/secret.example.yaml"]["stringData"]
+        self.assertEqual((secret["PGUSER"], secret["PGPASSWORD"], secret["BACKUP_PASSPHRASE"]), ("USER", "PASSWORD", ""))
+
+    def test_ci_checks_the_overlay_and_the_manifests(self):
+        workflow = text(".github/workflows/regression.yml")
+        self.assertRegex(workflow, r'for overlay in [^\n]*\bbackup\b')
+        # Each of these overlays is checked alone with the base file, so none may change a service that another one brings.
+        alone = re.search(r'for overlay in "" ([\w ]+); do', workflow).group(1).split()
+        self.assertLessEqual({"replication", "observability", "backup", "smoke"}, set(alone))
+        own = set(compose("docker-compose.yml")["services"])
+        for name in alone:
+            overlay = compose(f"deploy/compose/{name}.yml")["services"]
+            with self.subTest(overlay=name):
+                self.assertFalse([service for service, settings in overlay.items()
+                                  if service not in own and "image" not in settings and "build" not in settings])
+        self.assertRegex(workflow, r"for name in [^\n]*\bbackup\b")
 
 
 class ConnectionBudgetTests(unittest.TestCase):
