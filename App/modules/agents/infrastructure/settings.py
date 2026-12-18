@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import tempfile
+from urllib.parse import urlsplit
 
 from App.modules.agents.domain.retry import RetryPolicy
 from App.shared.infrastructure.environment import enabled as flag
@@ -18,6 +19,22 @@ def database_url() -> str:
 
 def api_key() -> str:
     return os.getenv("OPENROUTER_API_KEY", "")
+
+
+def model_url() -> str | None:
+    """Another address for the model provider, such as a gateway of the company. Nothing means the provider itself.
+
+    The text of claims is sent there, so it has to be HTTPS. Plain HTTP is accepted only for a name without a dot,
+    which is a container or a service in the same network, or this computer.
+    """
+    url = os.getenv("OPENROUTER_API_BASE", "").strip()
+    if not url:
+        return None
+    parts = urlsplit(url)
+    inside = bool(parts.hostname) and ("." not in str(parts.hostname) or parts.hostname == "127.0.0.1")
+    if parts.scheme != "https" and not (parts.scheme == "http" and inside):
+        raise ValueError("OPENROUTER_API_BASE must be an https:// address")
+    return url
 
 
 def model() -> str:
@@ -79,6 +96,43 @@ def breaker_cooldown_seconds() -> float:
     return float(_positive("BREAKER_COOLDOWN_SECONDS", 30))
 
 
+def database_read_url() -> str:
+    """A read replica for lists, or nothing. Changes and everything that must be current use DATABASE_URL."""
+    url = os.getenv("DATABASE_READ_URL", "").strip()
+    if url and not url.startswith(("postgresql://", "postgres://")):
+        raise ValueError("DATABASE_READ_URL must start with postgresql://")
+    return url
+
+
+def read_max_lag_seconds() -> float:
+    """A replica that is further behind than this is not read."""
+    seconds = float(os.getenv("DATABASE_READ_MAX_LAG_SECONDS") or 2)
+    if seconds < 0:
+        raise ValueError("DATABASE_READ_MAX_LAG_SECONDS must not be negative")
+    return seconds
+
+
+def db_pool_size() -> int:
+    """The most pooled connections of this module in one process. 0 opens one per transaction, as before pooling."""
+    size = int(os.getenv("DB_POOL_SIZE") or 4)
+    if size < 0:
+        raise ValueError("DB_POOL_SIZE must not be negative")
+    return size
+
+
+def queues() -> tuple[str, ...]:
+    """The work queues that a worker of this process takes events from."""
+    names = tuple(name.strip() for name in (os.getenv("WORKER_QUEUES") or "analysis,finalization").split(",") if name.strip())
+    if not names or set(names) - {"analysis", "finalization"}:
+        raise ValueError("WORKER_QUEUES may name analysis and finalization, separated by a comma")
+    return names
+
+
+def prefetch() -> int:
+    """Unacknowledged events the broker hands to one worker per queue. By default as many as it works on at a time."""
+    return _positive("EVENT_PREFETCH", workers())
+
+
 def statement_timeout_ms() -> int:
     return _positive("AGENT_DB_STATEMENT_TIMEOUT_MS", 30_000)
 
@@ -101,7 +155,7 @@ def check() -> None:
     """Reject wrong settings at startup instead of during an analysis."""
     if not api_key() or not model():
         raise ValueError("AGENTS_ENABLED needs OPENROUTER_API_KEY and AGENT_LLM_MODEL or LLM_MODEL")
-    for read in (model_timeout_ms, max_output_tokens, workers, early_claim_days):
+    for read in (model_url, model_timeout_ms, max_output_tokens, workers, early_claim_days):
         read()
 
 
@@ -112,7 +166,8 @@ def check_events() -> None:
     if not broker_url():
         raise ValueError("Set RABBITMQ_URL, for example amqp://user:password@rabbitmq:5672/%2F")
     for read in (retry_policy, outbox_poll_seconds, outbox_batch, breaker_failures, breaker_cooldown_seconds,
-                 statement_timeout_ms, shutdown_seconds, metrics_seconds, workers):
+                 statement_timeout_ms, shutdown_seconds, metrics_seconds, workers, queues, prefetch, database_read_url,
+                 read_max_lag_seconds, db_pool_size):
         read()
 
 

@@ -98,6 +98,15 @@ class Cache(Protocol):
 
     def set(self, key: str, value: bytes, *, ttl_seconds: int) -> None: ...
 
+    def claim(self, key: str, *, ttl_seconds: int) -> bool:
+        """Mark a piece of work as started. False when another process holds the mark, so its result may be awaited.
+
+        True also when the cache cannot be asked: the caller then does the work itself.
+        """
+        ...
+
+    def release(self, key: str) -> None: ...
+
     def close(self) -> None: ...
 
 
@@ -110,6 +119,8 @@ class SearchPipeline(Protocol):
 class Retriever(Protocol):
     chunks: list[dict]
     documents: list[dict]
+    # Names the index that is served and every setting the results depend on. Results kept under another name are not reused.
+    version: str
 
     def search(self, question, k: int = ..., filters: dict | None = None, article: str | None = None) -> tuple[list[dict], float]: ...
 

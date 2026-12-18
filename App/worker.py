@@ -15,6 +15,7 @@ import argparse
 import json
 
 from App.modules.agents import module as agents
+from App.shared.infrastructure import telemetry
 
 
 QUEUES = ("analysis", "finalization")
@@ -59,6 +60,7 @@ def main():
     args = parser.parse_args()
     if args.command in ("analysis", "relay"):
         agents.configure_logging()
+        telemetry.configure("worker" if args.command == "analysis" else "relay")
     try:
         if args.command == "analysis":
             run_worker()

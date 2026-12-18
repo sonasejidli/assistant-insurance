@@ -10,6 +10,7 @@ from pydantic import SecretStr
 
 from App.modules.agents.application.ports import ModelReply, Unavailable
 from App.modules.agents.infrastructure import settings
+from App.shared.infrastructure import telemetry
 
 
 def temporary(exc: Exception) -> bool:
@@ -27,16 +28,20 @@ class OpenRouterAgentModel:
     def generate(self, system: str, content: str) -> ModelReply:
         key = settings.api_key()
         # With retries unset the SDK applies its own connection backoff.
-        client = OpenRouter(api_key=key, timeout_ms=settings.model_timeout_ms(), retry_config=None)
+        client = OpenRouter(api_key=key, server_url=settings.model_url(), timeout_ms=settings.model_timeout_ms(),
+                            retry_config=None)
         # Hidden reasoning counts toward max_tokens and can leave no room for the answer.
         model = ChatOpenRouter(model=settings.model(), api_key=SecretStr(key), temperature=0, client=client,
                                max_tokens=settings.max_output_tokens(), reasoning={"effort": "low"})
-        try:
-            response = model.invoke([SystemMessage(content=system), HumanMessage(content=content)])
-        except Exception as exc:
-            if temporary(exc):
-                # The text of the error may quote the request, so only its type is passed on.
-                raise Unavailable(f"model:{type(exc).__name__}") from None
-            raise
-        usage = response.usage_metadata
-        return ModelReply(response.text, usage["input_tokens"] if usage else 0, usage["output_tokens"] if usage else 0)
+        with telemetry.model_call("agents", "openrouter", settings.model()) as call:
+            try:
+                response = model.invoke([SystemMessage(content=system), HumanMessage(content=content)])
+            except Exception as exc:
+                if temporary(exc):
+                    # The text of the error may quote the request, so only its type is passed on.
+                    raise Unavailable(f"model:{type(exc).__name__}") from None
+                raise
+            usage = response.usage_metadata
+            reply = ModelReply(response.text, usage["input_tokens"] if usage else 0, usage["output_tokens"] if usage else 0)
+            call.set_attributes({"gen_ai.usage.input_tokens": reply.input_tokens, "gen_ai.usage.output_tokens": reply.output_tokens})
+        return reply

@@ -10,6 +10,7 @@ from App.modules.agents.application.ports import Rejected
 from App.modules.agents.application.serialization import dump, load
 from App.modules.agents.domain.events import Delivery, Envelope, known
 from App.modules.agents.domain.retry import RetryPolicy
+from App.shared.infrastructure.telemetry import TRACEPARENT
 
 
 ATTEMPT = "x-attempt"
@@ -22,10 +23,12 @@ LAST_ERROR = "x-last-error"
 PERSISTENT = 2
 
 
-def encode(event: Envelope) -> tuple[bytes, pika.BasicProperties]:
+def encode(event: Envelope, trace: str | None = None) -> tuple[bytes, pika.BasicProperties]:
+    """The trace travels in a header. Retries, dead letters and replays copy the headers, so it stays with the event."""
     properties = pika.BasicProperties(
         content_type="application/json", delivery_mode=PERSISTENT, message_id=event.event_id, type=event.type,
-        correlation_id=event.correlation_id, timestamp=int(event.occurred_at.timestamp()), headers={ATTEMPT: 1})
+        correlation_id=event.correlation_id, timestamp=int(event.occurred_at.timestamp()),
+        headers={ATTEMPT: 1, **({TRACEPARENT: trace} if trace else {})})
     return json.dumps(dump(event)).encode(), properties
 
 

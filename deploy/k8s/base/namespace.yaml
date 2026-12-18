@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: insurance-assistant
+  labels:
+    # The containers run without root, without added rights and with a read-only file system.
+    pod-security.kubernetes.io/enforce: restricted

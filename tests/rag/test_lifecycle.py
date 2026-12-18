@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from App.bootstrap import create_app
 from App.modules.rag import module as rag
+from App.modules.users import module as users
 
 
 class FakeRetriever:
@@ -93,6 +94,41 @@ class LifecycleTests(ApplicationCase):
         with TestClient(create_app()) as client:
             self.assertEqual(client.get("/health").status_code, 200)
         self.assertEqual(self.events, ["retriever closed"])
+
+    def test_an_instance_is_alive_whatever_else_is_broken(self):
+        with patch.object(users.database, "ready", side_effect=AssertionError("not asked")), TestClient(create_app()) as client:
+            self.provider(client.app)().chunks = None  # the index is unusable
+            response = client.get("/livez")
+        self.assertEqual((response.status_code, response.json()), (200, {"status": "alive"}))
+
+    def test_an_instance_with_its_index_and_its_database_is_ready(self):
+        with patch.object(users.database, "ready", return_value=True), TestClient(create_app()) as client:
+            response = client.get("/readyz")
+        self.assertEqual((response.status_code, response.json()),
+                         (200, {"status": "ready", "checks": {"index": "ok", "database": "ok"}}))
+
+    def test_without_the_database_an_instance_still_takes_questions(self):
+        """Search and answers need no database. Turning away would take every instance out at the same moment."""
+        with patch.object(users.database, "ready", return_value=False), TestClient(create_app()) as client:
+            response = client.get("/readyz")
+            self.assertEqual(client.get("/health").status_code, 200)
+        self.assertEqual((response.status_code, response.json()),
+                         (200, {"status": "degraded", "checks": {"index": "ok", "database": "unavailable"}}))
+
+    def test_without_its_index_an_instance_takes_no_requests(self):
+        with patch.object(users.database, "ready", return_value=True), TestClient(create_app()) as client:
+            self.provider(client.app)().chunks = None
+            response = client.get("/readyz")
+        self.assertEqual((response.status_code, response.json()),
+                         (503, {"status": "not_ready", "checks": {"index": "unavailable", "database": "ok"}}))
+
+    def test_the_probes_tell_nothing_about_the_installation(self):
+        with patch.object(users.database, "ready", return_value=False), TestClient(create_app()) as client:
+            text = client.get("/readyz").text + client.get("/livez").text
+            documented = client.get("/openapi.json").json()["paths"]
+        self.assertNotIn("secret", text)
+        self.assertNotIn("localhost", text)
+        self.assertFalse({"/livez", "/readyz"} & set(documented))
 
     def test_missing_settings_stop_startup_before_anything_opens(self):
         with patch.dict(os.environ, {"DATABASE_URL": ""}), self.assertRaises(ValueError), TestClient(create_app()):

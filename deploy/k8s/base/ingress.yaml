@@ -1,0 +1,21 @@
+# One entrance: the frontend, which hands /api/ to the API. The class and the host belong to the cluster, so an
+# overlay sets them. TLS ends here, and the session cookie is only sent over HTTPS.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: insurance-assistant
+spec:
+  tls:
+    - hosts: ["assistant.example.com"]
+      secretName: insurance-assistant-tls
+  rules:
+    - host: assistant.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: frontend
+                port:
+                  name: http

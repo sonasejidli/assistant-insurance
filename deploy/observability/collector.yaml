@@ -1,0 +1,48 @@
+# The OpenTelemetry collector: takes what the API, the workers and the relay send, and hands it on.
+# Traces go to Jaeger, metrics are offered to Prometheus, log records are written to the output of the collector.
+# In production the three exporters are replaced by those of the monitoring system in use. Nothing else changes.
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Refuses data before the collector runs out of memory, and the applications drop what was refused.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 200
+    spike_limit_mib: 50
+  batch: {}
+
+exporters:
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+  prometheus:
+    # Every metric carries the service as its job label and the container as its instance label, so replicas can be
+    # told apart. Prometheus keeps both with honor_labels.
+    endpoint: 0.0.0.0:8889
+  debug:
+    verbosity: basic
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/jaeger]
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [prometheus]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [debug]

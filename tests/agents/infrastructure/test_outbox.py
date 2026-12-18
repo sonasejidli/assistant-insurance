@@ -11,6 +11,7 @@ import psycopg
 from App.modules.agents.application.use_cases.relay_events import RelayEvents
 from App.modules.agents.domain.events import AnalysisFailed, ClaimSubmitted, ReviewRecorded, envelope
 from App.modules.agents.infrastructure.persistence import postgres_outbox
+from App.modules.agents.infrastructure.persistence.connection import open_database
 from App.modules.agents.infrastructure.persistence.postgres_outbox import PostgresOutbox
 from App.shared.application.errors import StorageFailure
 from tests.agents.database import DatabaseCase
@@ -25,7 +26,7 @@ NOW = datetime.now(timezone.utc)
 class PostgresOutboxTests(DatabaseCase):
     def setUp(self):
         super().setUp()
-        self.outbox = PostgresOutbox(lambda: self.url)
+        self.outbox = PostgresOutbox(open_database(lambda: self.url, pooled=False))
 
     def write(self, *events):
         with psycopg.connect(self.url) as db:
@@ -110,7 +111,7 @@ class PostgresOutboxTests(DatabaseCase):
 class RelayOnPostgresTests(DatabaseCase):
     def setUp(self):
         super().setUp()
-        self.outbox = PostgresOutbox(lambda: self.url)
+        self.outbox = PostgresOutbox(open_database(lambda: self.url, pooled=False))
         with psycopg.connect(self.url) as db:
             postgres_outbox.write(db.cursor(), [
                 ClaimSubmitted(aggregate_id="a1", correlation_id="a1", occurred_at=NOW - timedelta(seconds=3)),
@@ -156,7 +157,7 @@ class RelayOnPostgresTests(DatabaseCase):
 
 class UnreachableTests(unittest.TestCase):
     def test_errors_do_not_contain_the_address(self):
-        outbox = PostgresOutbox(lambda: "postgresql://user:secret@127.0.0.1:1/none")
+        outbox = PostgresOutbox(open_database(lambda: "postgresql://user:secret@127.0.0.1:1/none", pooled=False))
         with self.assertLogs("App.modules.agents", "ERROR") as logs, self.assertRaises(StorageFailure) as raised:
             outbox.waiting()
         self.assertNotIn("secret", f"{logs.output}{raised.exception}")

@@ -1,0 +1,27 @@
+# An example of what an installation sets: its images, its host and its settings. Copy it, do not edit the base.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: insurance-assistant
+resources:
+  - ../keda
+images:
+  - name: insurance-assistant
+    newName: ghcr.io/example/insurance-assistant
+    newTag: "2026.12.1"
+  - name: insurance-assistant-frontend
+    newName: ghcr.io/example/insurance-assistant-frontend
+    newTag: "2026.12.1"
+patches:
+  - target: {kind: ConfigMap, name: insurance-assistant}
+    patch: |
+      - {op: replace, path: /data/AGENTS_ENABLED, value: "1"}
+      - {op: replace, path: /data/OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://otel-collector.observability:4318"}
+  # Claim analysis is on here, so its processes run. KEDA sets the number of workers, this the number of relays.
+  - target: {kind: Deployment, name: relay}
+    patch: |
+      - {op: replace, path: /spec/replicas, value: 2}
+  - target: {kind: Ingress, name: insurance-assistant}
+    patch: |
+      - {op: add, path: /spec/ingressClassName, value: nginx}
+      - {op: replace, path: /spec/rules/0/host, value: assistant.example.org}
+      - {op: replace, path: /spec/tls/0/hosts/0, value: assistant.example.org}

@@ -410,9 +410,33 @@ uv pip compile requirements.txt --upgrade --python-version 3.12 --python-platfor
 
 Use `--upgrade-package NAME` instead of `--upgrade` to change one package. A new version of torch, transformers, tokenizers or sentence-transformers needs a new index. Keep `qdrant-client` on the version of the Qdrant image in `docker-compose.yml` and `.github/workflows/regression.yml`. The images of PostgreSQL, Redis, Qdrant and RabbitMQ are pinned by digest in both files, and a test compares them.
 
+### Scaling, failover and monitoring
+
+The API, the workers and the relay keep no state of their own, so each can run in several containers. An nginx gateway on port 8000 spreads the requests over the API containers and never sends a request that changes something a second time:
+
+```sh
+docker compose --env-file App/.env --profile agents up -d --scale api=2 --scale worker=2 --scale relay=2
+```
+
+[docs/operations.md](docs/operations.md) is the guide for running the application: scaling and the number of database connections it needs, the read replica (`deploy/compose/replication.yml`), what happens when a part fails, updating and rolling back, and the monitoring stack with its metrics and alerts (`deploy/compose/observability.yml`). Kubernetes manifests are in [deploy/k8s](deploy/k8s/README.md); they are checked against the schemas and were never applied to a cluster.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `IMAGE_TAG` | `dev` | Tag of the image. Inside it, `APP_REVISION` names the build in telemetry and cache keys |
+| `DB_POOL_SIZE` | 4 | Most PostgreSQL connections a process keeps per module |
+| `DATABASE_READ_URL`, `DATABASE_READ_MAX_LAG_SECONDS` | unset, 2 | A read replica for lists of claims, and how far behind it may be. Everything else, and every decision, uses `DATABASE_URL` |
+| `WORKER_QUEUES`, `EVENT_PREFETCH` | `analysis,finalization`, `AGENT_WORKERS` | The queues a worker serves and the events it holds at a time |
+| `SEARCH_CACHE_TTL_SECONDS`, `SEARCH_CACHE_WAIT_SECONDS` | 300, 5 | Search results are kept in Redis under a key that names the build, the index and every retrieval setting. 0 switches it off. Without Redis every search simply runs |
+| `OPENROUTER_API_BASE` | unset | Another address for the model provider of the agents: HTTPS, or a name inside the own network |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Sends traces, metrics and logs to an OpenTelemetry collector. Unset means none |
+| `LOG_FORMAT` | text | `json` writes one object per line with `trace_id` and `span_id` |
+| `LANGFUSE_CAPTURE_CONTENT`, `LANGFUSE_SAMPLE_RATE` | 0, 1 | Whether prompts and answers of the agents go to Langfuse (masked), and the share of runs that is sent |
+
+`GET /livez` answers while the process runs, and `GET /readyz` answers 503 while the search index is unusable. `GET /health` is unchanged.
+
 ### Other settings
 
-To opt in to metadata-only Langfuse tracing, set `LANGFUSE_TRACING_ENABLED=true`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and optionally an HTTPS `LANGFUSE_BASE_URL` in `App/.env`. The exporter sends stage timings, scores, source IDs, and validation outcomes. It omits raw request and answer text. Configure project access and retention under the [observability deployment guidance](evaluation/platform_readiness.md#observability-and-privacy) before enabling export.
+To opt in to metadata-only Langfuse tracing, set `LANGFUSE_TRACING_ENABLED=true`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and optionally an HTTPS `LANGFUSE_BASE_URL` in `App/.env`. The exporter sends stage timings, scores, source IDs, and validation outcomes. It omits raw request and answer text. With claim analysis on, each run of the agents is traced as well: one span per agent and model call with durations and token counts, and no content unless `LANGFUSE_CAPTURE_CONTENT=1` (see [docs/operations.md](docs/operations.md#langfuse)). Configure project access and retention under the [observability deployment guidance](evaluation/platform_readiness.md#observability-and-privacy) before enabling export.
 
 After changing other environment settings, recreate the container to load them:
 
@@ -474,6 +498,19 @@ python -m unittest discover -s tests/rag/infrastructure -t . -p "test_qdrant*.py
 docker stop qdrant-test
 ```
 
+The tests of the read replica need a primary with a streaming replica. Start the pair as a Compose project of its own and set both variables; without them the tests are skipped:
+
+```powershell
+$env:POSTGRES_PASSWORD = "repltest"
+docker compose -p ia-repl -f docker-compose.yml -f deploy/compose/replication.yml -f deploy/compose/replication.test.yml up -d --wait postgres postgres-replica
+$env:REPLICATION_PRIMARY_TEST_URL = "postgresql://insurance:repltest@127.0.0.1:55433/insurance"
+$env:REPLICATION_REPLICA_TEST_URL = "postgresql://insurance:repltest@127.0.0.1:55434/insurance"
+python -m unittest tests.shared.test_postgres tests.agents.infrastructure.test_postgres_analyses
+docker compose -p ia-repl -f docker-compose.yml -f deploy/compose/replication.yml -f deploy/compose/replication.test.yml down --volumes
+```
+
+`python scripts/smoke_test.py --build` starts the whole application a second time under the project name `ia-smoke` with two API containers, two workers and two relays, kills and restarts parts of it and checks that no request and no claim is lost. It uses invented data and a stand-in for the model provider. `scripts/load_test.js` is a k6 load test for that stack. [docs/operations.md](docs/operations.md#checks) describes both.
+
 Tests that need a server carry the `@integration` marker from `tests/integration.py`. Without the server's variable they are skipped. CI sets `INTEGRATION_TESTS_REQUIRED=1`, which turns a missing or unreachable server into a failure.
 
 ## Security and Privacy
@@ -501,13 +538,16 @@ App/
     users/           Accounts and sessions
     rag/             Questions, search, documents and the vector index
     agents/          Claim analysis by agents with approval by an expert
-  shared/            Errors and environment loading used by every module, no business logic
+  shared/            Errors, environment loading, the PostgreSQL pool and telemetry used by every module, no business logic
   config/            Terminology, reply templates and release policy (JSON)
   static/            Built-in web page
 frontend/            React interface
 evaluation/          Benchmarks, reviews and answer scoring
 data/                Legal documents and source versions
 tests/               Tests, in one folder per module and layer
+deploy/              Gateway, read replica, monitoring and smoke-test overlays for Compose, and Kubernetes manifests
+scripts/             Smoke test and load test of the running application
+docs/operations.md   How to run, scale, fail over, update and monitor
 Dockerfile           Application image definition
 docker-compose.yml   Local container configuration
 ```

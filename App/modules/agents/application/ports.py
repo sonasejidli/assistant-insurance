@@ -117,8 +117,11 @@ class PublishFailed(RuntimeError):
 
 
 class EventPublisher(Protocol):
-    def publish(self, event: Envelope) -> None:
-        """Return when the broker has stored the event. Raise PublishFailed otherwise."""
+    def publish(self, event: Envelope, *, trace: str | None = None) -> None:
+        """Return when the broker has stored the event. Raise PublishFailed otherwise.
+
+        trace is what the outbox kept about the work that wrote the event. It is handed on as it is.
+        """
         ...
 
 
@@ -126,6 +129,7 @@ class EventPublisher(Protocol):
 class Pending:
     event: Envelope
     attempts: int  # failed attempts to publish it
+    trace: str | None = None  # where the work that wrote the event can be found in the traces, if that was recorded
 
 
 class OutboxBatch(Protocol):

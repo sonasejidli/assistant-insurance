@@ -37,7 +37,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     RERANK_MODEL_REVISION=${RERANK_MODEL_REVISION} \
     PATH="/opt/venv/bin:$PATH"
 
+# The base image is pinned, so it holds the system packages of the day it was built. Take their security fixes.
 RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
     && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 appuser
@@ -54,8 +56,14 @@ COPY data/index/ ./data/index/
 COPY data/legal_source_versions.json ./data/
 COPY data/staged_legal/ ./data/staged_legal/
 
+# The build that runs, for the telemetry and the cache keys. Set last, so that a new value rebuilds nothing above.
+ARG REVISION=dev
+ENV APP_REVISION=${REVISION}
+LABEL org.opencontainers.image.revision=${REVISION}
+
 USER appuser
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)" || exit 1
-CMD ["uvicorn", "App.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# When the container is stopped, running requests get this long to finish. Keep the stop period of the container longer.
+CMD ["uvicorn", "App.main:app", "--host", "0.0.0.0", "--port", "8000", "--timeout-graceful-shutdown", "50"]

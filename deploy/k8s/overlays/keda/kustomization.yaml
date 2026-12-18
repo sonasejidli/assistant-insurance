@@ -1,0 +1,16 @@
+# Scales the workers of the analysis queue by the number of events that wait in it. Needs KEDA in the cluster.
+# Without KEDA use the base alone and set the number of workers by hand.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: insurance-assistant
+resources:
+  - ../../base
+  - scaled-workers.yaml
+# KEDA owns the number of workers from here on, so applying the manifests again must not set it back.
+patches:
+  - target: {kind: Deployment, name: worker-analysis}
+    patch: |
+      - {op: remove, path: /spec/replicas}
+  - target: {kind: Deployment, name: worker-finalization}
+    patch: |
+      - {op: remove, path: /spec/replicas}

@@ -18,6 +18,7 @@ from App.modules.users.application.accounts import Accounts
 from App.modules.users.infrastructure import migrate, settings
 from App.modules.users.infrastructure.postgres_accounts import PostgresAccounts
 from App.modules.users.presentation.routes import COOKIE, AccountRoutes
+from App.shared.infrastructure.postgres import Database
 from tests.integration import integration
 from tests.users.support import MemoryAccounts
 
@@ -111,7 +112,7 @@ class StorageFailureTests(unittest.TestCase):
     def test_an_unreachable_database_is_not_a_duplicate(self):
         url = "postgresql://user:hidden-password@127.0.0.1:1/none"
         with self.assertLogs("App.modules.users.infrastructure.postgres_accounts", "ERROR") as logs:
-            result = client_for(PostgresAccounts(lambda: url)).post("/auth/register", json={"email": "a@b.co", "password": PASSWORD})
+            result = client_for(PostgresAccounts(Database(lambda: url))).post("/auth/register", json={"email": "a@b.co", "password": PASSWORD})
         self.assertEqual((result.status_code, result.json()), (500, {"detail": "account_storage_error"}))
         self.assertNotIn("hidden-password", "".join(logs.output))
 
@@ -136,7 +137,7 @@ class PostgresAccountTests(AccountBehaviour, unittest.TestCase):
         self.addCleanup(drop)
         self.url = f"{server}{'&' if '?' in server else '?'}options=-csearch_path%3D{name}"
         migrate.upgrade(self.url)
-        return PostgresAccounts(lambda: self.url)
+        return PostgresAccounts(Database(lambda: self.url))
 
     def test_migrating_again_keeps_the_data(self):
         self.post("register", "one@example.com")

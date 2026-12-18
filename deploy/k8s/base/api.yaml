@@ -1,0 +1,150 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  labels: &labels
+    app.kubernetes.io/name: api
+spec:
+  # No replicas here: the HorizontalPodAutoscaler below owns the number (2 to 6), and applying this file again must
+  # not reset it.
+  selector:
+    matchLabels: *labels
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      # A new instance has to be ready before an old one stops, so the capacity never drops during an update.
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      automountServiceAccountToken: false
+      # Longer than the time the server gives its running requests (50 s) plus the wait before stopping.
+      terminationGracePeriodSeconds: 70
+      securityContext: &pod-security
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: *labels
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: *labels
+      containers:
+        - name: api
+          image: insurance-assistant
+          ports:
+            - name: http
+              containerPort: 8000
+          envFrom: &environment
+            - configMapRef:
+                name: insurance-assistant
+            - secretRef:
+                name: insurance-assistant
+          env:
+            - name: OTEL_SERVICE_NAME
+              value: insurance-assistant-api
+          # The embedding model and the reranker are loaded at the start, which takes about half a minute.
+          startupProbe:
+            httpGet: {path: /livez, port: http}
+            periodSeconds: 5
+            failureThreshold: 60
+          # Restart only a process that no longer answers at all. It asks no database and no index.
+          livenessProbe:
+            httpGet: {path: /livez, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # Take the instance out of the Service while its index is unusable.
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            periodSeconds: 5
+            timeoutSeconds: 4
+            failureThreshold: 2
+          lifecycle:
+            preStop:
+              # The Service needs a moment to stop sending requests here. Then the server finishes what runs.
+              exec:
+                command: ["sleep", "10"]
+          resources:
+            # A search that is not in the cache keeps OMP_NUM_THREADS (4) cores busy for many seconds. The request is
+            # what a container needs on average, with most searches answered from the cache.
+            requests: {cpu: "2", memory: 2Gi}
+            # No CPU limit: a limit would only slow those searches down.
+            limits: {memory: 3Gi}
+          securityContext: &container-security
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts: &scratch-mount
+            - name: tmp
+              mountPath: /tmp
+      volumes: &scratch
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector:
+    app.kubernetes.io/name: api
+  ports:
+    - name: http
+      port: 8000
+      targetPort: http
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+  behavior:
+    # An instance needs half a minute to start and two gigabytes, so the number changes slowly.
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+        - {type: Pods, value: 1, periodSeconds: 60}
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - {type: Pods, value: 1, periodSeconds: 120}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: api
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: api

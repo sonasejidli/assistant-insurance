@@ -1,9 +1,10 @@
 """Find passages for a query without generating an answer."""
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 from App.modules.rag.application.ports import RetrieverProvider
 from App.modules.rag.application.services.query_planning import QueryPlanner
+from App.modules.rag.application.services.search_cache import SearchCache
 from App.modules.rag.application.tracing import RequestTracer, event
 from App.modules.rag.domain.answers.templates import ReplyTemplates
 from App.modules.rag.domain.language.detection import detect_language
@@ -25,11 +26,12 @@ class SearchCommand:
 
 class SearchDocuments:
     def __init__(self, planner: QueryPlanner, tracer: RequestTracer, retriever: RetrieverProvider,
-                 templates: ReplyTemplates):
+                 templates: ReplyTemplates, cache: SearchCache | None = None):
         self.planner = planner
         self.tracer = tracer
         self.retriever = retriever
         self.templates = templates
+        self.cache = cache
 
     def __call__(self, command: SearchCommand, *, client_request_id: str | None = None) -> dict:
         return self.tracer.run("search_documents", lambda: self.search(command), client_request_id=client_request_id)
@@ -47,15 +49,23 @@ class SearchDocuments:
         try:
             retriever = self.retriever()
             experiments = self.planner.query_experiments()
-            planned = not direct and any(experiments.values())
-            plan = self.planner.plan_query(resolution, command.language, forced=True) if planned else None
-            if plan and plan.parts:
-                hits, score, _, _ = self.planner.retrieve_plan(retriever, plan, k=command.limit, filters=command.filters,
-                                                               **experiments)
-            else:
-                hits, score = retriever.search(resolution if resolution.standalone != text else text, k=command.limit,
-                                               filters=command.filters, article=command.article)
+
+            def retrieve() -> dict:
+                planned = not direct and any(experiments.values())
+                plan = self.planner.plan_query(resolution, command.language, forced=True) if planned else None
+                if plan and plan.parts:
+                    hits, score, _, _ = self.planner.retrieve_plan(retriever, plan, k=command.limit, filters=command.filters,
+                                                                   **experiments)
+                else:
+                    hits, score = retriever.search(resolution if resolution.standalone != text else text, k=command.limit,
+                                                   filters=command.filters, article=command.article)
+                return {"hits": hits, "match_type": "article" if direct else "hybrid", "score": None if direct else score}
+
+            if self.cache is None:
+                return retrieve()
+            # Everything that can change the result: the whole request, how it was resolved and how it will be planned.
+            request = [asdict(command), resolution.standalone, list(resolution.context), experiments]
+            return self.cache.fetch(lambda: retriever.version, request, retrieve)
         except Exception as exc:
             event("retrieval_error", error_type=type(exc).__name__)
             raise ServiceUnavailable("The search service is temporarily unavailable. Please try again.")
-        return {"hits": hits, "match_type": "article" if direct else "hybrid", "score": None if direct else score}

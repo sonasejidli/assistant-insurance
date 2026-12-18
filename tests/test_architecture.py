@@ -26,17 +26,26 @@ LAYERS = {
 PUBLIC = {"agents": {"module"}, "users": {"module"}, "rag": {"module", "prepare_index"}}
 # Every module may import App.shared, so business logic there would belong to nobody. Only these technical files are allowed.
 # Code that knows about claims, contracts, laws or accounts goes into the module that owns the subject.
-SHARED = {"application/errors", "infrastructure/environment", "presentation/errors"}
+# infrastructure/postgres holds the connection pool of a process and knows no table.
+# infrastructure/telemetry reports spans, metrics and logs, and infrastructure/llm_tracing holds the one Langfuse client
+# of a process. Both know names, ids, counts and durations, and nothing about what a claim or a question means.
+SHARED = {"application/errors", "infrastructure/environment", "infrastructure/postgres", "infrastructure/telemetry",
+          "infrastructure/llm_tracing", "presentation/errors"}
 ENTRY_POINTS = {"main", "bootstrap", "prepare_index", "migrate", "worker"}
+# What a process is told once at its start, by the file that starts it. bootstrap.py still sees module files only.
+ENTRY_SHARED = {"App.shared.infrastructure.telemetry"}
 # Third-party packages each place may use. Application models validate structured model replies.
 # Infrastructure may use any package except those reserved below.
 THIRD_PARTY = {"domain": set(), "application": {"pydantic"}, "presentation": {"fastapi", "starlette", "pydantic"},
                "module": {"fastapi"}, "bootstrap": {"fastapi"}}
 # The only places that may use each client of a storage or tool server.
 DRIVERS = {"qdrant_client": {"modules/rag/infrastructure/retrieval"},
-           "psycopg": {"modules/users/infrastructure", "modules/agents/infrastructure/persistence"},
+           "psycopg": {"modules/users/infrastructure", "modules/agents/infrastructure/persistence", "shared/infrastructure"},
+           "psycopg_pool": {"shared/infrastructure"},
            "redis": {"modules/rag/infrastructure/cache"}, "mcp": {"modules/agents/infrastructure/mcp"},
-           "pika": {"modules/agents/infrastructure/messaging"}}
+           "pika": {"modules/agents/infrastructure/messaging"},
+           # Everything else reports through the two shared files, which decide what may leave the process.
+           "opentelemetry": {"shared/infrastructure"}, "langfuse": {"shared/infrastructure"}}
 LLM = {"modules/rag/infrastructure/llm", "modules/agents/infrastructure/llm"}
 GRAPH = {"modules/rag/infrastructure", "modules/agents/infrastructure/graph"}
 MIGRATIONS = {"modules/users/infrastructure", "modules/agents/infrastructure/persistence"}
@@ -200,7 +209,8 @@ def violations(app):
         for module, line in imported_modules(path):
             root, _, rest = module.partition(".")
             if root == "App":
-                valid = allowed(source, locate(rest.split(".")))
+                valid = allowed(source, locate(rest.split("."))) or (
+                    source[0] is None and source[1] != "bootstrap" and within(module, ENTRY_SHARED))
             elif root in {"", "evaluation", "tests"}:
                 valid = False
             elif root in sys.stdlib_module_names:
@@ -441,6 +451,13 @@ class ArchitectureTests(unittest.TestCase):
             "modules/agents/infrastructure/rag/a.py": ["from App.modules.rag import module", "import qdrant_client", "import langgraph"],
             "modules/agents/infrastructure/mcp/a.py": ["import langgraph", "import psycopg"],
             "modules/rag/infrastructure/cache/a.py": ["import mcp"],
+            # Telemetry leaves the process only through the shared files, which decide what may be reported.
+            "modules/agents/infrastructure/messaging/b.py": ["from opentelemetry import trace", "import langfuse"],
+            "modules/rag/infrastructure/telemetry/a.py": ["from langfuse import get_client", "import opentelemetry.sdk.trace"],
+            "modules/agents/application/b.py": ["from App.shared.infrastructure import telemetry", "import opentelemetry"],
+            "modules/agents/domain/b.py": ["from App.shared.infrastructure import telemetry"],
+            "main.py": ["from App.shared.infrastructure import postgres", "from App.shared.infrastructure.llm_tracing import client",
+                        "import opentelemetry"],
             # Modules
             "modules/users/application/a.py": ["from App.modules.rag.domain import fingerprint", "from App.modules.rag import module",
                                                "import App.modules.rag.domain.fingerprint", "from App import bootstrap"],
@@ -451,6 +468,7 @@ class ArchitectureTests(unittest.TestCase):
             "bootstrap.py": ["from App.modules.users.infrastructure import sqlite_accounts",
                              "from App.modules.rag.application.use_cases.ask_question import AskQuestion",
                              "import sqlalchemy", "import openrouter", "from App.modules.rag import prepare_index",
+                             "from App.shared.infrastructure import telemetry",
                              "from App.modules.rag.prepare_index import main"],
             # Unknown places
             "modules/contracts/domain/a.py": [""], "modules/users/helpers.py": [""], "domain/a.py": [""],
@@ -474,7 +492,12 @@ class ArchitectureTests(unittest.TestCase):
             "modules/agents/infrastructure/messaging/a.py": "import pika\nfrom pika.adapters import thread_safe_connection\n"
                                                             "from App.modules.agents.application import ports\n",
             "modules/agents/domain/a.py": "from uuid import uuid4\nfrom datetime import datetime\nfrom dataclasses import dataclass\n",
-            "worker.py": "import argparse\nfrom App.modules.agents import module\nfrom App import bootstrap\n",
+            "worker.py": "import argparse\nfrom App.modules.agents import module\nfrom App import bootstrap\n"
+                         "from App.shared.infrastructure import telemetry\n",
+            "main.py": "from App.bootstrap import create_app\nfrom App.shared.infrastructure import telemetry\n",
+            "modules/agents/infrastructure/messaging/b.py": "from App.shared.infrastructure import telemetry\n",
+            "shared/infrastructure/telemetry.py": "from opentelemetry import trace\n",
+            "shared/infrastructure/llm_tracing.py": "from langfuse import Langfuse\nfrom opentelemetry.sdk.trace import TracerProvider\n",
             "modules/users/infrastructure/migrations/a.py": "import alembic\nimport sqlalchemy\n",
             "modules/users/presentation/a.py": "from fastapi import APIRouter\nfrom starlette.datastructures import State\nimport pydantic\n",
             "modules/rag/module.py": "from fastapi import APIRouter\nfrom App.modules.rag.infrastructure.llm import gemini\n",

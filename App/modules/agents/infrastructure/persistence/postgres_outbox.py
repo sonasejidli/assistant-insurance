@@ -1,6 +1,6 @@
 """The outbox in PostgreSQL: events wait here, in the database of the change they describe, until the broker has them."""
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 import logging
 from typing import Any
@@ -11,21 +11,26 @@ from psycopg.types.json import Jsonb
 
 from App.modules.agents.application.ports import Pending
 from App.modules.agents.domain.events import Envelope, Event, envelope
-from App.modules.agents.infrastructure.persistence.connection import connect
 from App.shared.application.errors import StorageFailure
+from App.shared.infrastructure import telemetry
+from App.shared.infrastructure.postgres import Database
 
 
 log = logging.getLogger(__name__)
 
 
 def write(db: psycopg.Cursor[Any], events: Sequence[Event]) -> None:
-    """Add events inside the transaction of the caller."""
+    """Add events inside the transaction of the caller.
+
+    The running trace is stored with them, so the relay and the worker continue it instead of starting new ones.
+    """
+    trace = telemetry.current_trace()
     for event in map(envelope, events):
         db.execute(
-            """INSERT INTO outbox_events (id, type, version, aggregate_id, correlation_id, payload, occurred_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+            """INSERT INTO outbox_events (id, type, version, aggregate_id, correlation_id, payload, occurred_at, trace_context)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s)""",
             (event.event_id, event.type, event.version, event.aggregate_id, event.correlation_id, Jsonb(event.payload),
-             event.occurred_at))
+             event.occurred_at, trace))
 
 
 class PostgresBatch:
@@ -33,7 +38,7 @@ class PostgresBatch:
         self.db = db
         self.events: Sequence[Pending] = [
             Pending(Envelope(row["id"], row["type"], row["version"], row["aggregate_id"], row["correlation_id"],
-                             row["occurred_at"], row["payload"]), row["attempts"]) for row in rows]
+                             row["occurred_at"], row["payload"]), row["attempts"], row["trace_context"]) for row in rows]
 
     def published(self, event_id: str) -> None:
         self.db.execute("UPDATE outbox_events SET published_at = now(), last_error = NULL WHERE id = %s", (event_id,))
@@ -46,13 +51,15 @@ class PostgresBatch:
 
 
 class PostgresOutbox:
-    def __init__(self, url: Callable[[], str]):
-        self.url = url
+    """Always on the primary: the row locks that keep two relays apart exist only there."""
+
+    def __init__(self, database: Database):
+        self.database = database
 
     @contextmanager
     def _open(self) -> Iterator[psycopg.Cursor[DictRow]]:
         try:
-            with connect(self.url()) as db:
+            with self.database.transaction() as db:
                 yield db.cursor(row_factory=dict_row)
         except psycopg.Error as exc:
             log.error("Outbox storage failure (%s)", type(exc).__name__)
@@ -63,7 +70,8 @@ class PostgresOutbox:
         """One transaction. The row locks keep other relays away, and SKIP LOCKED lets them take other events meanwhile."""
         with self._open() as db:
             rows = db.execute(
-                """SELECT id, type, version, aggregate_id, correlation_id, payload, occurred_at, attempts FROM outbox_events
+                """SELECT id, type, version, aggregate_id, correlation_id, payload, occurred_at, attempts, trace_context
+                   FROM outbox_events
                    WHERE published_at IS NULL AND next_attempt_at <= now()
                    ORDER BY occurred_at, id LIMIT %s FOR UPDATE SKIP LOCKED""", (limit,)).fetchall()
             yield PostgresBatch(db, rows)

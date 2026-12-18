@@ -8,6 +8,7 @@ from App.modules.rag.application.ports import DraftRequestFailed, IncompleteDraf
 from App.modules.rag.application.tracing import event
 from App.modules.rag.infrastructure.config.settings import GEMINI_MODEL, GEMINI_TIMEOUT_MS, LLM_GENERATION_PROVIDER, gemini_api_key
 from App.modules.rag.infrastructure.llm.failures import provider_failure
+from App.shared.infrastructure import telemetry
 
 
 def enabled() -> bool:
@@ -44,7 +45,8 @@ def generate(prompt, data, *, schema, tokens):
                                              max_output_tokens=tokens, response_mime_type="application/json",
                                              automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
                                              response_json_schema=transport_schema(schema.model_json_schema()))
-        with genai.Client(api_key=key, enterprise=False, http_options=options) as client:
+        with (telemetry.model_call("rag", "gemini", GEMINI_MODEL),
+              genai.Client(api_key=key, enterprise=False, http_options=options) as client):
             response = client.models.generate_content(model=GEMINI_MODEL, contents=data, config=config)
     except Exception as exc:
         failure = provider_failure(exc, "generation", model=GEMINI_MODEL, api_key=key, provider="gemini")

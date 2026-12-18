@@ -7,3 +7,15 @@
 .pytest_cache
 data/staged_legal/scanned-source-ocr.pdf
 data/staged_legal/*.html
+# Only App/ and three folders of data/ go into the backend image.
+.github
+.vscode
+.deepeval
+**/node_modules
+frontend
+tests
+evaluation
+docs
+deploy
+scripts
+*.md

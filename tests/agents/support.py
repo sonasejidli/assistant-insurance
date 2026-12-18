@@ -206,8 +206,10 @@ class FakePublisher:
     def __init__(self, *failing):
         self.failing = set(failing)
         self.published = []
+        self.traces = []
 
-    def publish(self, event):
+    def publish(self, event, *, trace=None):
         if event.type in self.failing:
             raise PublishFailed("NackError")
         self.published.append(event)
+        self.traces.append(trace)

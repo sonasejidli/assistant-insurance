@@ -1,0 +1,31 @@
+# Only the frontend may reach the API, and nothing reaches the workers or the relay.
+# Outgoing traffic is not restricted here, because the addresses of the databases, the broker and the model provider
+# belong to the installation.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: api
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: frontend
+      ports:
+        - port: http
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: background
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: ["worker-analysis", "worker-finalization", "relay"]
+  policyTypes: ["Ingress"]
