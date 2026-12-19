@@ -303,6 +303,18 @@ class SmokeTest:
         upstreams = {line["upstream"] for line in self.new_log() if line["path"] == "/readyz"}
         self.check("the gateway spreads requests over both API containers", answers == [200] * 40 and len(upstreams) == 2,
                    f"{len(upstreams)} containers answered 40 requests")
+        # The page sends an id with every question and shows no answer that comes back with another id.
+        # A greeting is answered without a language model.
+        sent = f"smoke-{self.run_id}"
+        request = urllib.request.Request(self.base + "/ask", json.dumps({"question": "Salam"}).encode(),
+                                         {"Content-Type": "application/json", "X-Request-ID": sent}, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=120) as reply:
+                returned = reply.headers.get("X-Request-ID")
+        except Exception as error:  # refused, failed or timed out
+            returned = type(error).__name__
+        self.check("an answer comes back with the request id that the page sent", returned == sent,
+                   f"sent {sent}, got {returned}")
 
     def accounts(self):
         emails = {name: f"smoke-{name}-{self.run_id}@example.com" for name in self.passwords}

@@ -80,6 +80,13 @@ class GatewayTests(unittest.TestCase):
         self.assertIn("proxy_next_upstream off;", frontend)
         self.assertIn("proxy_next_upstream off;", kubernetes)
 
+    def test_the_request_id_of_the_browser_reaches_the_api_unchanged(self):
+        """The page sends an id with every question and shows no answer that comes back with another one."""
+        for path in ("deploy/nginx/gateway.conf", "frontend/nginx.conf", "deploy/k8s/base/frontend-nginx.yaml"):
+            with self.subTest(path=path):
+                self.assertNotRegex(directives(path), r"(?i)proxy_set_header\s+X-Request-ID")
+                self.assertNotRegex(directives(path), r"(?i)proxy_hide_header\s+X-Request-ID")
+
     def test_requests_are_limited_in_size_and_time_and_instances_that_fail_are_left_out(self):
         gateway = directives("deploy/nginx/gateway.conf")
         for setting in (r"client_max_body_size \d+m;", r"proxy_connect_timeout \d+s;", r"proxy_read_timeout \d+s;",
