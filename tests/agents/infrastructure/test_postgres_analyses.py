@@ -4,8 +4,10 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+import logging
 import os
 from pathlib import Path
+from time import monotonic, sleep
 import unittest
 from unittest.mock import patch
 
@@ -20,9 +22,10 @@ from App.modules.agents.domain.decision import Recommendation, Review
 from App.modules.agents.domain.events import ClaimSubmitted, HumanReviewRequired, ReviewRecorded
 from App.modules.agents.domain.state import Analysis, AnalysisState, Job
 from App.modules.agents.infrastructure.persistence import migrate
-from App.modules.agents.infrastructure.persistence.connection import connect
+from App.modules.agents.infrastructure.persistence.connection import connect, open_database
 from App.modules.agents.infrastructure.persistence.postgres_analyses import PostgresAnalyses
 from App.shared.application.errors import StorageFailure
+from App.shared.infrastructure.postgres import Database
 from tests.agents.database import DatabaseCase
 from tests.agents.support import CLAIM
 from tests.integration import integration
@@ -36,7 +39,7 @@ REVIEW = Review("edit", "expert@example.com", NOW, "Part of it", "approve", Deci
 class PostgresAnalysesTests(DatabaseCase):
     def setUp(self):
         super().setUp()
-        self.repository = PostgresAnalyses(lambda: self.url)
+        self.repository = PostgresAnalyses(open_database(lambda: self.url, pooled=False))
 
     def create(self, name="a1", owner="one@example.com", status="running", age=0, events=()):
         created = NOW - timedelta(minutes=age)
@@ -102,7 +105,7 @@ class PostgresAnalysesTests(DatabaseCase):
         agents.upgrade_database()
         self.assertIsNotNone(self.repository.get("a1"))
         with psycopg.connect(self.url) as db:
-            self.assertEqual(db.execute("SELECT version_num FROM agents_schema_version").fetchall(), [("0002",)])
+            self.assertEqual(db.execute("SELECT version_num FROM agents_schema_version").fetchall(), [("0003",)])
 
     def alembic(self, action, revision):
         config = Config()
@@ -201,7 +204,7 @@ class PostgresAnalysesTests(DatabaseCase):
 
 class UnreachableTests(unittest.TestCase):
     def test_errors_do_not_contain_the_address(self):
-        repository = PostgresAnalyses(lambda: "postgresql://user:secret@127.0.0.1:1/none")
+        repository = PostgresAnalyses(open_database(lambda: "postgresql://user:secret@127.0.0.1:1/none", pooled=False))
         with self.assertLogs("App.modules.agents", "ERROR") as logs, self.assertRaises(StorageFailure) as raised:
             repository.get("a1")
         self.assertNotIn("secret", f"{logs.output}{raised.exception}")
@@ -211,3 +214,92 @@ class UnreachableTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@integration("REPLICATION_REPLICA_TEST_URL")
+class ReplicaRoutingTests(DatabaseCase):
+    """With a replica that follows the primary: only lists are read from it, and nothing is decided from a list."""
+
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, {"DATABASE_TEST_URL": os.environ["REPLICATION_PRIMARY_TEST_URL"]}))
+        super().setUp()
+        pool_log = logging.getLogger("psycopg.pool")  # reports every failed attempt to reach a replica that is away
+        self.addCleanup(pool_log.setLevel, pool_log.level)
+        pool_log.setLevel(logging.ERROR)
+        self.replica_server = os.environ["REPLICATION_REPLICA_TEST_URL"]
+        self.replica_url = self.replica_server + self.url[self.url.index("?"):]
+        self.addCleanup(self.replay, "resume")
+        self.database = self.open(max_lag=60.0)
+        self.repository = PostgresAnalyses(self.database)
+
+    def open(self, max_lag):
+        database = Database(lambda: self.url, replica=lambda: self.replica_url, pool_size=lambda: 2,
+                            max_lag_seconds=lambda: max_lag)
+        self.addCleanup(database.close)
+        return database
+
+    def replay(self, action):
+        with psycopg.connect(self.replica_server, autocommit=True) as db:
+            db.execute(f"SELECT pg_wal_replay_{action}()")  # pause or resume
+
+    def listed(self, repository=None, until=None, seconds=10):
+        deadline = monotonic() + seconds
+        while True:
+            found = {a.id: a.status for a in (repository or self.repository).find(submitted_by=None, status=None, limit=10)}
+            if until is None or found == until or monotonic() > deadline:
+                return found
+            sleep(0.2)
+
+    def waiting_for_the_expert(self):
+        created = NOW
+        self.repository.create(Analysis("a1", "one@example.com", "awaiting_review", AnalysisState(CLAIM), created, created))
+        self.assertEqual(self.listed(until={"a1": "awaiting_review"}), {"a1": "awaiting_review"})
+
+    def test_a_list_comes_from_the_replica(self):
+        self.waiting_for_the_expert()
+        self.assertGreater(self.database.replica_reads, 0)
+
+    def test_an_old_list_decides_nothing(self):
+        self.waiting_for_the_expert()
+        before = self.database.replica_reads
+        self.replay("pause")
+        self.assertTrue(self.repository.record_review("a1", REVIEW))
+
+        # The list is old: it still shows the case as open.
+        self.assertEqual(self.listed(), {"a1": "awaiting_review"})
+        self.assertGreater(self.database.replica_reads, before)
+        # Opening the case and deciding it read the primary: the case is decided, and a second decision is refused.
+        opened = self.repository.get("a1")
+        self.assertEqual((opened.status, opened.state.review), ("finalizing", REVIEW))
+        self.assertFalse(self.repository.record_review("a1", replace(REVIEW, reviewer="other@example.com")))
+        self.assertEqual(self.repository.get("a1").state.review.reviewer, "expert@example.com")
+
+    def test_a_new_claim_and_its_receipt_are_seen_at_once(self):
+        self.waiting_for_the_expert()
+        self.replay("pause")
+        self.repository.create(Analysis("a2", "one@example.com", "running", AnalysisState(CLAIM), NOW, NOW))
+        receipt = Receipt("analysis", "00000000-0000-0000-0000-000000000001")
+        self.assertTrue(self.repository.update("a2", "awaiting_review", expected="running", receipt=receipt))
+        self.assertEqual(self.repository.get("a2").status, "awaiting_review")
+        self.assertTrue(self.repository.processed(receipt))
+        self.assertFalse(self.repository.update("a2", "failed", expected="awaiting_review", receipt=receipt))
+
+    def test_a_list_is_never_older_than_the_limit(self):
+        self.waiting_for_the_expert()
+        strict = PostgresAnalyses(self.open(max_lag=1.0))
+        self.assertEqual(self.listed(strict, until={"a1": "awaiting_review"}), {"a1": "awaiting_review"})
+        self.replay("pause")
+        self.assertTrue(strict.record_review("a1", REVIEW))
+        started = monotonic()
+        with self.assertLogs("App.shared", "WARNING"):
+            self.assertEqual(self.listed(strict, until={"a1": "finalizing"}), {"a1": "finalizing"})
+        # The limit of one second, one comparison a second, and the time of the queries.
+        self.assertLess(monotonic() - started, 4)
+        self.assertGreater(strict.database.primary_reads, 0)
+
+    def test_a_list_still_works_when_the_replica_is_away(self):
+        self.waiting_for_the_expert()
+        alone = Database(lambda: self.url, replica=lambda: "postgresql://user:secret@127.0.0.1:1/none",
+                         pool_size=lambda: 2, max_lag_seconds=lambda: 1.0)
+        self.addCleanup(alone.close)
+        self.assertEqual(self.listed(PostgresAnalyses(alone)), {"a1": "awaiting_review"})

@@ -45,19 +45,31 @@ def restore(values: GraphState | dict[str, Any]) -> AnalysisState:
 
 
 class LangGraphWorkflow:
-    def __init__(self, team: AgentTeam, open_checkpoints: Callable[[], AbstractContextManager[BaseCheckpointSaver]]):
+    def __init__(self, team: AgentTeam, open_checkpoints: Callable[[], AbstractContextManager[BaseCheckpointSaver]],
+                 callbacks: Callable[[], list[Any]] = list):
         self.team = team
         self.open_checkpoints = open_checkpoints
+        # What watches a run, such as the tracing of model calls. It never takes part in the work.
+        self.callbacks = callbacks
+
+    def _thread(self, analysis_id: str, tolerant: bool = True) -> RunnableConfig:
+        config = thread(analysis_id, tolerant)
+        if watchers := self.callbacks():
+            # The session groups the analysis and the later finishing of the decision, which are two runs.
+            config.update(callbacks=watchers, run_name="claim_analysis",
+                          metadata={"analysis_id": analysis_id, "langfuse_session_id": analysis_id,
+                                    "langfuse_tags": ["claim-analysis"]})
+        return config
 
     def run(self, analysis_id: str, state: AnalysisState, *, tolerant: bool = True) -> AnalysisState:
         with self.open_checkpoints() as checkpoints:
-            graph, config = self._build(checkpoints), thread(analysis_id, tolerant)
+            graph, config = self._build(checkpoints), self._thread(analysis_id, tolerant)
             self._reach_review(graph, config, {"analysis_id": analysis_id, "submission": dump(state.submission)})
             return restore(graph.get_state(config).values)
 
     def resume(self, analysis_id: str, review: Review) -> AnalysisState:
         with self.open_checkpoints() as checkpoints:
-            graph, config = self._build(checkpoints), thread(analysis_id)
+            graph, config = self._build(checkpoints), self._thread(analysis_id)
             snapshot = graph.get_state(config)
             if not snapshot.values:
                 raise WorkflowInterrupted()

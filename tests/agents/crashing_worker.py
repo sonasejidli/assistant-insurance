@@ -12,6 +12,7 @@ from App.modules.agents.application.use_cases.run_analysis import RunAnalysis
 from App.modules.agents.infrastructure.graph import checkpoints
 from App.modules.agents.infrastructure.graph.workflow import LangGraphWorkflow
 from App.modules.agents.infrastructure.messaging.consumer import Consumer, Route
+from App.modules.agents.infrastructure.persistence.connection import open_database
 from App.modules.agents.infrastructure.messaging.topology import ANALYSIS
 from App.modules.agents.infrastructure.persistence.postgres_analyses import PostgresAnalyses
 from tests.agents.broker import POLICY
@@ -27,7 +28,7 @@ class HangingModel(FakeModel):
 
 
 def main():
-    repository = PostgresAnalyses(lambda: os.environ["DATABASE_URL"])
+    repository = PostgresAnalyses(open_database(lambda: os.environ["DATABASE_URL"], pooled=False))
     workflow = LangGraphWorkflow(make_team(HangingModel()), checkpoints.open_checkpoints)
     consumer = Consumer(lambda: os.environ["RABBITMQ_URL"], (Route(ANALYSIS, RunAnalysis(repository, workflow)),),
                         concurrency=lambda: 1, policy=lambda: POLICY, grace=lambda: 1.0)

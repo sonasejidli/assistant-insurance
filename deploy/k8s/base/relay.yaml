@@ -1,0 +1,87 @@
+# Publishes the events that the API and the workers saved with their changes. Several relays are safe: each one
+# reserves its events with FOR UPDATE SKIP LOCKED, and a duplicate that a crash can cause is handled once.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: relay
+  labels: &labels
+    app.kubernetes.io/name: relay
+spec:
+  # Claim analysis is off in the base (AGENTS_ENABLED=0), and without it this process has nothing to do and would
+  # not start. An overlay that switches claim analysis on sets the number.
+  replicas: 0
+  selector:
+    matchLabels: *labels
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 1
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: *labels
+      containers:
+        - name: relay
+          image: insurance-assistant
+          command: ["python", "-m", "App.worker", "relay"]
+          envFrom:
+            - configMapRef:
+                name: insurance-assistant
+            - secretRef:
+                name: insurance-assistant
+          env:
+            - name: OTEL_SERVICE_NAME
+              value: insurance-assistant-relay
+          startupProbe: &alive
+            exec:
+              command: ["python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/claims-worker.alive') > 60)"]
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 24
+          livenessProbe:
+            <<: *alive
+            periodSeconds: 30
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 50m, memory: 192Mi}
+            limits: {memory: 384Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: relay
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: relay

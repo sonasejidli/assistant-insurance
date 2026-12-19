@@ -1,16 +1,15 @@
 """PostgreSQL storage of accounts and sessions."""
 
-from collections.abc import Callable
 from contextlib import contextmanager
 import logging
 
 import psycopg
 
 from App.shared.application.errors import StorageFailure
+from App.shared.infrastructure.postgres import Database
 
 
 log = logging.getLogger(__name__)
-CONNECT_TIMEOUT_SECONDS = 5
 
 
 class PostgresAccountStore:
@@ -49,14 +48,16 @@ class PostgresAccountStore:
 
 
 class PostgresAccounts:
-    def __init__(self, url: Callable[[], str]):
-        self.url = url
+    """Accounts and sessions always use the primary, so a login or a logout counts from the next request on."""
+
+    def __init__(self, database: Database):
+        self.database = database
 
     @contextmanager
     def open(self):
         try:
-            # The connection block commits at the end, rolls back on an exception and closes.
-            with psycopg.connect(self.url(), connect_timeout=CONNECT_TIMEOUT_SECONDS) as db:
+            # The block commits at the end, rolls back on an exception and gives the connection back.
+            with self.database.transaction() as db:
                 yield PostgresAccountStore(db)
         except (psycopg.Error, ValueError) as exc:
             log.error("Account storage failure (%s)", type(exc).__name__)

@@ -1,10 +1,9 @@
 import os
-import sys
 import unittest
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from App.modules.rag.infrastructure.telemetry import langchain, langfuse_export
+from App.shared.infrastructure import llm_tracing
 
 
 class TelemetryTests(unittest.TestCase):
@@ -16,9 +15,8 @@ class TelemetryTests(unittest.TestCase):
 
     def test_langfuse_exports_metadata_without_raw_callbacks(self):
         client = Mock()
-        fake_module = SimpleNamespace(get_client=Mock(return_value=client))
         environment = {"LANGFUSE_TRACING_ENABLED": "true", "LANGFUSE_PUBLIC_KEY": "public", "LANGFUSE_SECRET_KEY": "secret"}
-        with patch.dict(os.environ, environment, clear=True), patch.dict(sys.modules, {"langfuse": fake_module}):
+        with patch.dict(os.environ, environment, clear=True), patch.object(llm_tracing, "client", return_value=client):
             self.assertEqual(langchain.tracing_config(), {})
             langfuse_export.export_trace({"route": "ask", "request_id": "test", "stages": [{"stage": "bm25", "latency_ms": 2}]})
         client.start_observation.assert_called_once_with(name="ask", metadata={"route": "ask", "request_id": "test"})

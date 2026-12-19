@@ -1,0 +1,37 @@
+# Settings that are not secret. Addresses with passwords and keys are in the Secret (see secret.example.yaml).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: insurance-assistant
+data:
+  APP_ENV: production
+  QDRANT_MODE: server
+  QDRANT_URL: http://qdrant:6333
+  REDIS_URL: redis://redis:6379/0
+  # The API refuses to start without a prepared index. deploy/k8s/jobs prepares it.
+  RAG_REQUIRE_PREPARED_INDEX: "1"
+  OMP_NUM_THREADS: "4"
+  # Only the frontend reaches the API, so its X-Forwarded-* headers are believed.
+  FORWARDED_ALLOW_IPS: "*"
+  INSURANCE_SECURE_COOKIE: "1"
+  LOG_FORMAT: json
+
+  # Claim analysis. With 0 the workers and the relay have nothing to do and can be scaled to zero.
+  AGENTS_ENABLED: "0"
+  AGENT_WORKERS: "2"
+
+  # Connections to PostgreSQL per process and module. docs/operations.md adds them up for all replicas.
+  DB_POOL_SIZE: "4"
+  DATABASE_READ_MAX_LAG_SECONDS: "2"
+
+  SEARCH_CACHE_TTL_SECONDS: "300"
+
+  # Telemetry. Empty switches it off.
+  OTEL_EXPORTER_OTLP_ENDPOINT: ""
+  OTEL_TRACES_SAMPLER: parentbased_traceidratio
+  OTEL_TRACES_SAMPLER_ARG: "0.1"
+  OTEL_LOGS_EXPORTER: ""
+  # Traces of agent runs for Langfuse: off, and without any content when on. See docs/operations.md before changing.
+  LANGFUSE_TRACING_ENABLED: "0"
+  LANGFUSE_CAPTURE_CONTENT: "0"
+  LANGFUSE_SAMPLE_RATE: "1"

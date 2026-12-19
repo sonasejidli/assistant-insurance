@@ -69,14 +69,18 @@ def cross_encoder_scores(question: str, documents: list[Candidate], *, mode: str
     return np.asarray(get_reranker().predict([(question, reranker_passage(doc)) for doc in documents]))
 
 
+def configuration() -> list:
+    """Everything about the model that the scores depend on."""
+    return [RERANK_MODEL, RERANK_MODEL_REVISION, RERANK_MODE, RERANK_DEVICE, RERANK_BATCH_SIZE, RERANK_MAX_TOKENS,
+            *(version(name) for name in ("sentence-transformers", "transformers", "tokenizers", "torch"))]
+
+
 def score_key(question: str, documents: list[Candidate]) -> str | None:
     """Hash everything the scores depend on, so any change leads to a new key. Batching makes the order matter too."""
     if not re.fullmatch(r"[0-9a-f]{40}", RERANK_MODEL_REVISION):
         return None  # a branch name such as "main" can point to another model tomorrow
-    configuration = [RERANK_MODEL, RERANK_MODEL_REVISION, RERANK_MODE, RERANK_DEVICE, RERANK_BATCH_SIZE, RERANK_MAX_TOKENS,
-                     *(version(name) for name in ("sentence-transformers", "transformers", "tokenizers", "torch"))]
     passages = [[document.page_content, reranker_passage(document)] for document in documents]
-    return "rag:rerank-scores:1:" + fingerprint([configuration, question, passages])
+    return "rag:rerank-scores:1:" + fingerprint([configuration(), question, passages])
 
 
 def stored_scores(value: bytes | None, count: int) -> np.ndarray | None:

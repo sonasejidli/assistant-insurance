@@ -9,8 +9,9 @@ from App.modules.rag import module as rag
 from App.modules.users import module as users
 
 
-def create_app() -> FastAPI:
-    question_answering = rag.QuestionAnswering()
+def create_app(framework_telemetry=None) -> FastAPI:
+    """framework_telemetry is passed to FastAPI as it is. The entry point uses it to switch that telemetry off."""
+    question_answering = rag.QuestionAnswering(database_ready=users.database_ready)
     claim_analysis = agents.ClaimAnalysis(current_account=users.current_account())
 
     @asynccontextmanager
@@ -19,7 +20,7 @@ def create_app() -> FastAPI:
         async with question_answering.lifespan(), claim_analysis.lifespan():
             yield
 
-    app = FastAPI(title="Insurance Assistant", lifespan=lifespan)
+    app = FastAPI(title="Insurance Assistant", lifespan=lifespan, telemetry=framework_telemetry)
     app.state.question_answering = question_answering  # lets tests and scripts reach the module behind this app
     app.include_router(users.create_router())
     app.include_router(question_answering.create_router())

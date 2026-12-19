@@ -1,5 +1,7 @@
 """Build the retrieval indexes and run the retrieval steps with LangGraph."""
 
+from dataclasses import asdict
+
 from langchain_core.runnables import RunnableLambda
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
@@ -7,6 +9,7 @@ from langgraph.graph.state import CompiledStateGraph
 from App.modules.rag.application.options import RetrievalSettings
 from App.modules.rag.application.ports import Cache
 from App.modules.rag.application.services.retrieval import Candidate, HybridRetrieval, SearchState
+from App.modules.rag.domain.fingerprint import fingerprint
 from App.modules.rag.domain.language.terminology import InsuranceTerminology
 from App.modules.rag.domain.legal.documents import embedding_passage_text
 from App.modules.rag.infrastructure.config.settings import (
@@ -16,7 +19,7 @@ from App.modules.rag.infrastructure.persistence.corpus import load_chunks
 from App.modules.rag.infrastructure.retrieval.bm25 import RetrievalBM25
 from App.modules.rag.infrastructure.retrieval.embeddings import embed, embedding_configuration, plan_passages
 from App.modules.rag.infrastructure.retrieval.qdrant_index import QdrantIndex, qdrant_mode
-from App.modules.rag.infrastructure.retrieval.reranker import rerank_documents
+from App.modules.rag.infrastructure.retrieval.reranker import configuration as rerank_configuration, rerank_documents
 from App.modules.rag.infrastructure.telemetry.langchain import tracing_config
 from App.modules.rag.infrastructure.telemetry.startup import startup_stage
 
@@ -62,6 +65,10 @@ class TextRetriever(HybridRetrieval[QdrantIndex]):
             with startup_stage("bm25_and_graph"):
                 self.bm25 = RetrievalBM25.from_chunks(self.chunks, terminology)
                 self.graph = self._build_graph()
+            # The name of the collection is derived from the texts and the embedding model. With the settings of the
+            # search and of the reranker it names everything that decides what a question finds.
+            self.version = fingerprint([self.vector_index.collection, asdict(self.settings), self.default_limit,
+                                        self.provision_retrieval, self.multipart_coverage, rerank_configuration()])
         except Exception:
             self.close()
             raise

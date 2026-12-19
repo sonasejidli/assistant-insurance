@@ -21,6 +21,7 @@ from App.modules.agents.infrastructure.graph import checkpoints
 from App.modules.agents.infrastructure.graph.workflow import LangGraphWorkflow
 from App.modules.agents.infrastructure.messaging import messages
 from App.modules.agents.infrastructure.messaging.consumer import Route
+from App.modules.agents.infrastructure.persistence.connection import open_database
 from App.modules.agents.infrastructure.messaging.publisher import RabbitPublisher
 from App.modules.agents.infrastructure.messaging.topology import ANALYSIS, EVENTS, FINALIZATION, WORK
 from App.modules.agents.infrastructure.persistence.postgres_analyses import PostgresAnalyses
@@ -105,6 +106,36 @@ class PublishAndConsumeTests(BrokerCase):
         self.assertEqual((len(started), self.depths(ANALYSIS)["ready"]), (1, 3))
         release.set()
         wait_until(lambda: len(started) == 4)
+
+    def test_a_worker_takes_only_the_queues_it_was_given(self):
+        """So that analyses, which wait for a language model, and final decisions can have different numbers of workers."""
+        analysis, finalization = Handler(), Handler()
+        self.consume(Route(ANALYSIS, analysis), Route(FINALIZATION, finalization), queues=lambda: ("finalization",))
+        self.publisher.publish(event("e1"))
+        self.publisher.publish(event("e2", "review.recorded"))
+        wait_until(lambda: finalization.deliveries)
+        time.sleep(0.5)
+        self.assertEqual((analysis.deliveries, self.depths(ANALYSIS)["ready"]), ([], 1))
+        # A worker for the other queue takes what was left.
+        self.consume(Route(ANALYSIS, analysis), Route(FINALIZATION, finalization), queues=lambda: ("analysis",))
+        wait_until(lambda: analysis.deliveries)
+        self.assertEqual([item.event.event_id for item in analysis.deliveries + finalization.deliveries], ["e1", "e2"])
+
+    def test_the_number_of_events_handed_out_can_be_set_apart_from_the_threads(self):
+        release, started = Event(), []
+
+        def slow(delivery):
+            started.append(delivery.event.event_id)
+            release.wait(20)
+        self.consume(Route(ANALYSIS, slow), concurrency=1, prefetch=lambda: 3)
+        for number in range(5):
+            self.publisher.publish(event(f"e{number}"))
+        wait_until(lambda: started)
+        wait_until(lambda: self.depths(ANALYSIS)["ready"] == 2)
+        # One is in work, two more wait inside this worker, and two stay in the broker for another worker.
+        self.assertEqual(len(started), 1)
+        release.set()
+        wait_until(lambda: len(started) == 5)
 
     def test_the_messages_are_stored_on_disk(self):
         self.publisher.publish(event())
@@ -291,8 +322,8 @@ class CrashRecoveryTests(DatabaseCase, BrokerCase):
 
     def setUp(self):
         super().setUp()
-        self.repository = PostgresAnalyses(lambda: self.url)
-        self.relay = RelayEvents(PostgresOutbox(lambda: self.url), self.publisher, lambda: 10)
+        self.repository = PostgresAnalyses(open_database(lambda: self.url, pooled=False))
+        self.relay = RelayEvents(PostgresOutbox(open_database(lambda: self.url, pooled=False)), self.publisher, lambda: 10)
 
     def start_dying_worker(self):
         process = subprocess.Popen([sys.executable, "-B", "-m", "tests.agents.crashing_worker"], stdout=subprocess.PIPE, text=True,

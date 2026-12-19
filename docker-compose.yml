@@ -7,11 +7,30 @@ services:
     ports:
       - "8002:80"
     depends_on:
-      - api
+      - gateway
     restart: unless-stopped
 
+  # The entrance to the API. It spreads the requests over all API containers and keeps port 8000 as before.
+  # It is built here and not taken as it comes, so that it holds the security fixes of its system packages.
+  gateway:
+    image: insurance-assistant-gateway:${IMAGE_TAG:-dev}
+    build:
+      context: ./deploy/nginx
+    ports:
+      - "8000:8000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/gateway/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+  # Start more of them with: docker compose up -d --scale api=2
   api:
-    image: insurance-assistant-english:latest
+    image: &image insurance-assistant-english:${IMAGE_TAG:-dev}
     build:
       context: .
       dockerfile: Dockerfile
@@ -20,13 +39,17 @@ services:
         EMBED_MODEL_REVISION: ${EMBED_MODEL_REVISION:-3d7cfbdacd47fdda877c5cd8a79fbcc4f2a574f3}
         RERANK_MODEL: ${RERANK_MODEL:-BAAI/bge-reranker-v2-m3}
         RERANK_MODEL_REVISION: ${RERANK_MODEL_REVISION:-953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e}
+        # Names the build in the telemetry and in the cache keys. Give every release its own tag.
+        REVISION: ${IMAGE_TAG:-dev}
     env_file:
-      - App/.env
+      - ${APP_ENV_FILE:-App/.env}
     environment:
       DATABASE_URL: &database postgresql://insurance:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in App/.env and pass --env-file App/.env}@postgres:5432/insurance
       QDRANT_URL: http://qdrant:6333
       REDIS_URL: redis://redis:6379/0
       OMP_NUM_THREADS: ${OMP_NUM_THREADS:-4}
+      # Only the gateway reaches this port, so its X-Forwarded-* headers are believed.
+      FORWARDED_ALLOW_IPS: "*"
     depends_on:
       qdrant:
         condition: service_healthy
@@ -34,19 +57,21 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_started
-    ports:
-      - "8000:8000"
+    expose:
+      - "8000"
+    # Longer than the time the server gives its running requests when it is stopped.
+    stop_grace_period: 60s
     restart: unless-stopped
 
   # The three services below belong to claim analysis. They start only with --profile agents (and AGENTS_ENABLED=1).
 
   # Publishes the events that the API and the workers saved together with their changes.
   relay:
-    image: insurance-assistant-english:latest
+    image: *image
     profiles: ["agents"]
     command: ["python", "-m", "App.worker", "relay"]
     env_file:
-      - App/.env
+      - ${APP_ENV_FILE:-App/.env}
     environment:
       DATABASE_URL: *database
       RABBITMQ_URL: &broker amqp://insurance:${RABBITMQ_PASSWORD:-}@rabbitmq:5672/%2F
@@ -65,12 +90,13 @@ services:
     restart: unless-stopped
 
   # Runs the agents and finishes decisions. It loads the search models, so it needs about as much memory as the API.
+  # Start more of them with: docker compose --profile agents up -d --scale worker=2
   worker:
-    image: insurance-assistant-english:latest
+    image: *image
     profiles: ["agents"]
     command: ["python", "-m", "App.worker", "analysis"]
     env_file:
-      - App/.env
+      - ${APP_ENV_FILE:-App/.env}
     environment:
       DATABASE_URL: *database
       RABBITMQ_URL: *broker
@@ -115,7 +141,7 @@ services:
 
   # Brings the database tables up to date, then exits.
   migrate:
-    image: insurance-assistant-english:latest
+    image: *image
     command: ["python", "-m", "App.migrate"]
     environment:
       DATABASE_URL: *database

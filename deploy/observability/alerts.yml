@@ -1,0 +1,103 @@
+# Alert rules. The limits are starting values from the local baseline in docs/operations.md, not from production.
+groups:
+  - name: api
+    rules:
+      - alert: ApiErrorRateHigh
+        expr: |
+          sum(rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m]))
+            / sum(rate(http_server_request_duration_seconds_count[5m])) > 0.05
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: More than 5 % of the API requests fail with a server error.
+      - alert: ApiSlow
+        expr: |
+          histogram_quantile(0.95, sum by (le, http_route) (rate(http_server_request_duration_seconds_bucket{http_route!="/ask"}[5m]))) > 10
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "95 % of the requests to {{ $labels.http_route }} take longer than 10 s."
+      - alert: ApiSilent
+        expr: absent(http_server_request_duration_seconds_count)
+        for: 15m
+        labels: {severity: ticket}
+        annotations:
+          summary: No API reports requests. Either nobody asks, or the telemetry does not arrive.
+
+  - name: events
+    rules:
+      - alert: QueueBacklog
+        expr: max by (queue) (claims_queue_messages{state="ready"}) > 50
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "More than 50 events wait in {{ $labels.queue }}. Add workers for this queue."
+      - alert: EventsRetried
+        expr: sum by (queue) (increase(claims_events_processed_total{outcome="retry"}[15m])) > 10
+        labels: {severity: ticket}
+        annotations:
+          summary: "Events of {{ $labels.queue }} fail and are tried again. A model, a tool server or the search is in trouble."
+      - alert: DeadLetters
+        expr: max by (queue) (claims_queue_messages{state="dead"}) > 0
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $labels.queue }} holds events that were given up. See docs/operations.md, dead letters."
+      - alert: OutboxLag
+        expr: max(claims_outbox_lag_seconds) > 60
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: Saved events are not published. The relay or the broker is down. Nothing is lost, and claims wait.
+      - alert: BrokerDown
+        expr: up{job="rabbitmq"} == 0
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: RabbitMQ does not answer. Claims and decisions are still saved and wait in the outbox.
+
+  - name: storage
+    rules:
+      - alert: ReplicaNotUsed
+        expr: min by (db_pool) (db_replica_usable) == 0
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: The read replica is behind or unreachable. Lists are read from the primary meanwhile.
+      - alert: ReplicaStale
+        expr: max by (db_pool) (db_replica_staleness_seconds) > 10
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: The read replica is more than 10 s behind the primary.
+      - alert: CacheFailing
+        expr: sum(increase(cache_failures_total[5m])) > 0
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: Redis does not answer. Search still works, and every question is searched again.
+      - alert: SearchCacheHitRatioLow
+        expr: |
+          sum(rate(search_cache_requests_total{outcome=~"hit|shared"}[30m]))
+            / sum(rate(search_cache_requests_total[30m])) < 0.05
+          and sum(rate(search_cache_requests_total[30m])) > 0.1
+        for: 30m
+        labels: {severity: info}
+        annotations:
+          summary: Fewer than 5 % of the searches are answered from the cache. The cache may be too small or its lifetime too short.
+
+  - name: models
+    rules:
+      - alert: ModelErrorRateHigh
+        expr: |
+          sum by (module) (rate(llm_requests_total{outcome="error"}[10m]))
+            / sum by (module) (rate(llm_requests_total[10m])) > 0.2
+        for: 10m
+        labels: {severity: page}
+        annotations:
+          summary: "More than 20 % of the language-model calls of {{ $labels.module }} fail."
+      - alert: ToolServerFailing
+        expr: sum by (tool) (increase(agents_tool_calls_total{outcome="error"}[15m])) > 5
+        labels: {severity: ticket}
+        annotations:
+          summary: "Calls of the tool {{ $labels.tool }} fail."

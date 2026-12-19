@@ -2,3 +2,6 @@
 data/** -text
 evaluation/**/*.json -text
 App/config/*.json -text
+# These files are mounted into Linux containers. Windows line endings would break the shell script.
+deploy/** text eol=lf
+*.sh text eol=lf

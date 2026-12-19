@@ -11,6 +11,7 @@ from App.modules.rag.application.ports import Chat, ModelProfile, ModelReply
 from App.modules.rag.infrastructure.config.settings import API_KEY, LLM_EXPANSION_TIMEOUT_MS, LLM_MODEL, LLM_STRUCTURED_TIMEOUT_MS
 from App.modules.rag.infrastructure.llm.provider_calls import invoke_provider, provider_options
 from App.modules.rag.infrastructure.telemetry.langchain import model_usage, tracing_config
+from App.shared.infrastructure import telemetry
 
 
 # These calls fail fast. With retries unset the SDK applies its own connection backoff.
@@ -38,11 +39,12 @@ class OpenRouterModel:
         model = ChatOpenRouter(model=LLM_MODEL, api_key=SecretStr(API_KEY), temperature=0, max_tokens=max_tokens, **options)
 
         def invoke(system, content, *, purpose, attempt=None):
-            if system is None:
-                response = model.invoke(content, config=tracing_config())
-            else:
-                messages = [SystemMessage(content=system), HumanMessage(content=content)]
-                response = invoke_provider(model.invoke, messages, config=tracing_config(), purpose=purpose, attempt=attempt)
+            with telemetry.model_call("rag", "openrouter", LLM_MODEL):
+                if system is None:
+                    response = model.invoke(content, config=tracing_config())
+                else:
+                    messages = [SystemMessage(content=system), HumanMessage(content=content)]
+                    response = invoke_provider(model.invoke, messages, config=tracing_config(), purpose=purpose, attempt=attempt)
             return ModelReply(response.text, getattr(response, "response_metadata", None) or {}, model_usage(response))
 
         return invoke

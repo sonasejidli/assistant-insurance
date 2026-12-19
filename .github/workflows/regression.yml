@@ -2,6 +2,7 @@ name: Application regression
 on:
   push:
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -46,6 +47,13 @@ jobs:
         run: |
           pip install pyright==1.1.414
           pyright
+      - name: Start a primary and a read replica for the replica tests
+        # Compose reads App/.env for the API, which is not started here.
+        run: |
+          touch App/.env
+          docker compose -p ia-repl -f docker-compose.yml -f deploy/compose/replication.yml -f deploy/compose/replication.test.yml up -d --wait postgres postgres-replica
+        env:
+          POSTGRES_PASSWORD: repltest
       - name: Wait for Qdrant
         run: curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors --max-time 5 http://localhost:6333/readyz
       - name: Unit and integration tests
@@ -57,6 +65,8 @@ jobs:
           RABBITMQ_TEST_URL: amqp://test:test@localhost:5672/%2F
           # Lets one test cut every connection to the broker.
           RABBITMQ_TEST_CONTAINER: ${{ job.services.rabbitmq.id }}
+          REPLICATION_PRIMARY_TEST_URL: postgresql://insurance:repltest@127.0.0.1:55433/insurance
+          REPLICATION_REPLICA_TEST_URL: postgresql://insurance:repltest@127.0.0.1:55434/insurance
           INTEGRATION_TESTS_REQUIRED: '1'
       - run: python -m evaluation.evaluate_platform ci --output ci-retrieval.json
       - run: >-
@@ -69,6 +79,77 @@ jobs:
           name: lexical-regression-${{ github.run_id }}
           path: ci-retrieval.json
           retention-days: 30
+  deployment:
+    # The files that run the application are valid: Compose with its overlays, the gateway, the monitoring and Kubernetes.
+    runs-on: ubuntu-latest
+    env:
+      # Keep these identical to docker-compose.yml and deploy/compose. A test compares them.
+      COLLECTOR: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+      PROMETHEUS: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+      KUBECONFORM: ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
+      POSTGRES_PASSWORD: check
+      RABBITMQ_PASSWORD: check
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose files
+        run: |
+          touch App/.env
+          for overlay in "" replication observability backup smoke; do
+            docker compose -f docker-compose.yml ${overlay:+-f deploy/compose/$overlay.yml} --profile agents config --quiet
+          done
+      - name: Gateway
+        run: |
+          docker build -t insurance-assistant-gateway:check deploy/nginx
+          docker run --rm --add-host api:127.0.0.1 insurance-assistant-gateway:check nginx -t
+      - name: Collector, Prometheus and alert rules
+        run: |
+          docker run --rm -v "$PWD/deploy/observability:/cfg:ro" "$COLLECTOR" validate --config /cfg/collector.yaml
+          docker run --rm -v "$PWD/deploy/observability:/etc/prometheus:ro" --entrypoint promtool "$PROMETHEUS" check config /etc/prometheus/prometheus.yml
+      - name: Kubernetes manifests
+        run: |
+          mkdir rendered
+          for name in base jobs backup overlays/keda overlays/example; do
+            kubectl kustomize "deploy/k8s/$name" > "rendered/$(basename "$name").yaml"
+          done
+          docker run --rm -v "$PWD/rendered:/manifests:ro" "$KUBECONFORM" -strict -summary -kubernetes-version 1.33.0 \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            /manifests
+  images:
+    # Builds the four images and refuses known vulnerabilities that have a fix, and secrets, in them.
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      TRIVY: aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          docker build -t insurance-assistant-english:ci --build-arg REVISION=${{ github.sha }} .
+          docker build -t insurance-assistant-frontend:ci frontend
+          docker build -t insurance-assistant-gateway:ci deploy/nginx
+          docker build -t insurance-assistant-backup:ci deploy/postgres
+      - name: Scan
+        run: |
+          for image in insurance-assistant-english:ci insurance-assistant-frontend:ci insurance-assistant-gateway:ci insurance-assistant-backup:ci; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v trivy-cache:/root/.cache "$TRIVY" image \
+              --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --no-progress --timeout 40m "$image"
+          done
+      - name: Smoke test with two of everything
+        # Starts the whole application and kills parts of it. Too heavy for every push: pull requests and by hand.
+        if: github.event_name != 'push'
+        run: |
+          # The images of this job take most of the disk of a runner. Shown with the run, in case the test has no room.
+          echo "::notice title=Disk before the smoke test::$(df -h --output=size,used,avail,pcent / | tail -1)"
+          python3 scripts/smoke_test.py --image-tag ci --with replication,observability --report smoke.json --logs smoke-logs.txt
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name != 'push'
+        with:
+          name: smoke-test-${{ github.run_id }}
+          path: |
+            smoke.json
+            smoke-logs.txt
+          retention-days: 14
   frontend:
     runs-on: ubuntu-latest
     defaults:

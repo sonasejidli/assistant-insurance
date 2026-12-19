@@ -1,0 +1,53 @@
+# Makes a copy of the database every day and keeps a week of them.
+#
+#   docker compose --env-file App/.env -f docker-compose.yml -f deploy/compose/backup.yml up -d --build
+#
+# With the same files in front of each:
+#
+#   ... run --rm backup once                      a copy now
+#   ... run --rm backup list                      the copies there are
+#   ... run --rm backup restore FILE              load a copy into a new database, next to the one in use
+#   ... run --rm backup restore FILE --replace    and put it in the place of the one in use
+#
+# docs/operations.md describes a restore step by step. The copies are on this computer: they protect against a
+# mistake, not against the loss of the computer. Set BACKUP_PATH to a folder that is stored elsewhere, or carry them away.
+services:
+  backup:
+    image: insurance-assistant-backup:${IMAGE_TAG:-dev}
+    build:
+      context: ./deploy/postgres
+    environment:
+      PGHOST: postgres
+      PGUSER: insurance
+      PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in App/.env and pass --env-file App/.env}
+      PGDATABASE: insurance
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-7}
+      # A copy holds everything the database holds. With a passphrase it is encrypted, and worthless without it:
+      # keep the passphrase somewhere else than the copies.
+      BACKUP_PASSPHRASE: ${BACKUP_PASSPHRASE:-}
+    volumes:
+      - ${BACKUP_PATH:-postgres-backups}:/backups
+    # Nothing is written outside /backups. The image of the database declares a volume for its data, which this covers.
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/lib/postgresql
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Unhealthy when the newest copy is older than two intervals.
+    healthcheck:
+      test: ["CMD", "backup.sh", "fresh"]
+      interval: 5m
+      timeout: 10s
+      retries: 1
+      start_period: 2m
+    restart: unless-stopped
+
+volumes:
+  postgres-backups:

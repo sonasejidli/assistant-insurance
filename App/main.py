@@ -1,9 +1,9 @@
 """ASGI entry point: uvicorn App.main:app"""
 
-import logging
-
 from App.bootstrap import create_app
+from App.shared.infrastructure import telemetry
 
 
-logging.basicConfig(level=logging.INFO)
-app = create_app()
+telemetry.configure_logging()
+telemetry.configure("api")
+app = telemetry.traced(create_app(telemetry.FRAMEWORK))

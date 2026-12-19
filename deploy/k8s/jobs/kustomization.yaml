@@ -1,0 +1,19 @@
+# Work that runs once per release, before the Deployments are updated:
+#
+#   kubectl apply -k deploy/k8s/jobs
+#   kubectl -n insurance-assistant wait --for=condition=complete --timeout=30m job/migrate job/prepare-index
+#
+# A finished Job cannot be changed, so delete the old ones first or let ttlSecondsAfterFinished remove them.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: insurance-assistant
+resources:
+  - migrate.yaml
+  - prepare-index.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: insurance-assistant
+images:
+  - name: insurance-assistant
+    newName: registry.example.com/insurance-assistant
+    newTag: REPLACE_WITH_RELEASE_TAG

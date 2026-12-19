@@ -1,0 +1,61 @@
+# The nginx of the frontend on Kubernetes: the pages, and /api/ handed to the API Service, which spreads the requests
+# over the ready API instances. It runs without root, so it listens on 8080 and writes only below /tmp.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: frontend-nginx
+data:
+  nginx.conf: |
+    worker_processes auto;
+    pid /tmp/nginx.pid;
+    error_log /dev/stderr warn;
+    events {
+      worker_connections 1024;
+    }
+    http {
+      include /etc/nginx/mime.types;
+      default_type application/octet-stream;
+      # Without the query string, which can hold what a person typed.
+      log_format main '$remote_addr [$time_iso8601] "$request_method $uri" $status $body_bytes_sent $request_time $request_id';
+      access_log /dev/stdout main;
+      client_body_temp_path /tmp/client_body;
+      proxy_temp_path /tmp/proxy;
+      fastcgi_temp_path /tmp/fastcgi;
+      uwsgi_temp_path /tmp/uwsgi;
+      scgi_temp_path /tmp/scgi;
+      sendfile on;
+      server_tokens off;
+      client_max_body_size 1m;
+
+      server {
+        listen 8080;
+        # nginx adds the whole request line, with its query string, to every message about a request. Only the
+        # critical ones are kept. A request that failed is still in the access log, with its status.
+        error_log /dev/stderr crit;
+        root /usr/share/nginx/html;
+        index index.html;
+
+        location = /healthz {
+          access_log off;
+          return 200 "ok\n";
+        }
+
+        location /api/ {
+          proxy_pass http://api:8000/;
+          proxy_http_version 1.1;
+          proxy_set_header Connection "";
+          proxy_set_header Host $host;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+          proxy_set_header X-Request-ID $request_id;
+          proxy_connect_timeout 3s;
+          proxy_read_timeout 180s;
+          # A request is never sent a second time. One that saves a claim or a decision could be saved twice.
+          proxy_next_upstream off;
+        }
+
+        location / {
+          try_files $uri $uri/ /index.html;
+        }
+      }
+    }

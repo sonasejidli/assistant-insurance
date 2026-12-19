@@ -75,6 +75,20 @@ class TextRetrieverTests(RetrieverCase):
             hits, _ = retriever.search("document", k=40)
         self.assertEqual(len(hits), 40)
 
+    def test_the_version_names_the_index_and_the_settings(self):
+        """Search results are kept under it, so results of another index or of other settings are never reused."""
+        version = self.retriever.version
+        self.assertRegex(version, "^[0-9a-f]{64}$")
+        self.assertEqual(text_retriever.TextRetriever(terminology=TERMINOLOGY).version, version)
+        other_settings = text_retriever.TextRetriever(RetrievalSettings(rerank_top_k=4), terminology=TERMINOLOGY)
+        with patch.object(reranker, "RERANK_MAX_TOKENS", 64):
+            other_reranker = text_retriever.TextRetriever(terminology=TERMINOLOGY)
+        changed = [dict(self.chunks[0], text="Sığorta ödənişi verilir."), *self.chunks[1:]]
+        with patch.object(text_retriever, "load_chunks", return_value=changed):
+            other_corpus = text_retriever.TextRetriever(terminology=TERMINOLOGY)
+        self.assertNotEqual(other_corpus.vector_index.collection, self.retriever.vector_index.collection)
+        self.assertEqual(len({version, other_settings.version, other_reranker.version, other_corpus.version}), 4)
+
     def test_hybrid_filters_before_ranking_and_score_uses_only_filtered_hits(self):
         with patch.object(text_retriever, "rerank_documents", side_effect=lambda question, docs: list(reversed(docs))) as rerank:
             hits, score = self.retriever.search("insurance claim", filters={"insurance_type": "medical", "law": "999-IIIQ"})

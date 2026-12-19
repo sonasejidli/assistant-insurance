@@ -1,0 +1,21 @@
+# A copy of the database every night, on a volume of the cluster. Optional:
+#
+#   kubectl apply -k deploy/k8s/backup
+#   kubectl -n insurance-assistant create job --from=cronjob/postgres-backup backup-now     a copy now
+#
+# A managed PostgreSQL has backups of its own that reach back to any second. Use those first. These copies are a
+# second way back that does not depend on the provider, and the one that deploy/k8s/README.md describes a restore from.
+# The Secret "postgres-backup" names the database: see secret.example.yaml.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: insurance-assistant
+resources:
+  - storage.yaml
+  - cronjob.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: insurance-assistant
+images:
+  - name: insurance-assistant-backup
+    newName: registry.example.com/insurance-assistant-backup
+    newTag: REPLACE_WITH_RELEASE_TAG

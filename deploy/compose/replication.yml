@@ -1,0 +1,45 @@
+# Adds a read replica that follows the primary by streaming replication, and lets the API read claim lists from it.
+#
+#   docker compose --env-file App/.env -f docker-compose.yml -f deploy/compose/replication.yml up -d
+#
+# For trying out and testing the read path. There is no automatic failover here: if the primary is lost, nothing
+# promotes the replica. docs/operations.md describes what to use for that.
+services:
+  postgres:
+    # The default rules of the image admit no replica. wal_keep_size lets a replica that was away catch up.
+    command: ["postgres", "-c", "hba_file=/etc/postgresql/pg_hba.conf", "-c", "wal_keep_size=256MB"]
+    volumes:
+      - ./deploy/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+
+  postgres-replica:
+    image: postgres:18-alpine@sha256:5a7b763f3942d5a6fb42d1d966db8b86de69dfb6ebe7a95670231bc110622a9d
+    entrypoint: ["sh", "/usr/local/bin/replica.sh"]
+    environment:
+      PRIMARY_HOST: postgres
+      POSTGRES_USER: insurance
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in App/.env and pass --env-file App/.env}
+      POSTGRES_DB: insurance
+    volumes:
+      - postgres-replica-storage:/var/lib/postgresql
+      - ./deploy/postgres/replica.sh:/usr/local/bin/replica.sh:ro
+      - ./deploy/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "insurance", "-d", "insurance"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  api:
+    environment:
+      # Only lists are read here, and only while the replica is at most DATABASE_READ_MAX_LAG_SECONDS behind.
+      DATABASE_READ_URL: postgresql://insurance:${POSTGRES_PASSWORD}@postgres-replica:5432/insurance
+    depends_on:
+      postgres-replica:
+        condition: service_healthy
+
+volumes:
+  postgres-replica-storage:

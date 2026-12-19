@@ -1,0 +1,28 @@
+# The application on Kubernetes: API, workers per queue, relay and frontend.
+# PostgreSQL, Redis, RabbitMQ and Qdrant are not part of it. They come from managed services or operators, and their
+# addresses go into the ConfigMap and the Secret. See deploy/k8s/README.md.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: insurance-assistant
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - frontend-nginx.yaml
+  - api.yaml
+  - worker-analysis.yaml
+  - worker-finalization.yaml
+  - relay.yaml
+  - frontend.yaml
+  - ingress.yaml
+  - network-policy.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: insurance-assistant
+# The tag is set by an overlay. latest is never used.
+images:
+  - name: insurance-assistant
+    newName: registry.example.com/insurance-assistant
+    newTag: REPLACE_WITH_RELEASE_TAG
+  - name: insurance-assistant-frontend
+    newName: registry.example.com/insurance-assistant-frontend
+    newTag: REPLACE_WITH_RELEASE_TAG

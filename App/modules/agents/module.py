@@ -1,7 +1,7 @@
 """Public interface of the agents module. Other code imports only this file."""
 
 from collections.abc import Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, closing
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -24,6 +24,7 @@ from App.modules.agents.infrastructure.messaging.dead_letters import Broker, que
 from App.modules.agents.infrastructure.messaging.publisher import RabbitPublisher
 from App.modules.agents.infrastructure.messaging.topology import ANALYSIS, FINALIZATION
 from App.modules.agents.infrastructure.persistence import migrate
+from App.modules.agents.infrastructure.persistence.connection import open_database
 from App.modules.agents.infrastructure.persistence.postgres_analyses import PostgresAnalyses
 from App.modules.agents.infrastructure.persistence.postgres_outbox import PostgresOutbox
 from App.modules.agents.infrastructure.rag.legal_search import RagLegalSearch
@@ -32,6 +33,7 @@ from App.modules.agents.infrastructure.telemetry import logs
 from App.modules.agents.infrastructure.telemetry.metrics import Pipeline
 from App.modules.agents.infrastructure.telemetry.step_log import log_step
 from App.modules.agents.presentation.routes import Account, AnalysisRoutes
+from App.shared.infrastructure import llm_tracing
 
 
 class ClaimAnalysis:
@@ -41,7 +43,8 @@ class ClaimAnalysis:
     """
 
     def __init__(self, *, current_account: Callable[[Request], Account]):
-        repository = PostgresAnalyses(settings.database_url)
+        self.database = open_database()
+        repository = PostgresAnalyses(self.database)
         self.routes = AnalysisRoutes(AnalyzeClaim(repository), GetAnalysis(repository), ApproveDecision(repository), current_account)
 
     @asynccontextmanager
@@ -49,7 +52,8 @@ class ClaimAnalysis:
         if settings.enabled():
             settings.check()
             load_servers()
-        yield
+        with closing(self.database):
+            yield
 
     def create_router(self) -> APIRouter:
         router = APIRouter()
@@ -65,15 +69,17 @@ class ClaimWorker:
         model, search, tools = breaker("model"), breaker("legal_search"), breaker("tools")
         team = AgentTeam(GuardedModel(OpenRouterAgentModel(), model), GuardedSearch(RagLegalSearch(find_passages), search),
                          GuardedTools(McpToolGateway(), tools), log_step, settings.early_claim_days)
-        workflow = LangGraphWorkflow(team, checkpoints.open_checkpoints)
-        repository = PostgresAnalyses(settings.database_url)
+        workflow = LangGraphWorkflow(team, checkpoints.open_checkpoints, llm_tracing.callbacks)
+        repository = PostgresAnalyses(open_database())
         self.resources = resources
         self.heartbeat = process.Heartbeat(settings.heartbeat_file)
+        # It takes the events of the queues named in WORKER_QUEUES, so each queue can get workers of its own.
         self.consumer = Consumer(
             settings.broker_url,
             (Route(ANALYSIS, RunAnalysis(repository, workflow), Services(model, search).retry_after),
              Route(FINALIZATION, FinishDecision(repository, workflow))),
-            concurrency=settings.workers, policy=settings.retry_policy, grace=settings.shutdown_seconds, beat=self.heartbeat.beat)
+            concurrency=settings.workers, prefetch=settings.prefetch, queues=settings.queues, policy=settings.retry_policy,
+            grace=settings.shutdown_seconds, beat=self.heartbeat.beat)
 
     def run(self) -> None:
         """Work until the process is asked to stop."""
@@ -87,7 +93,7 @@ class EventRelay:
     """The process that publishes the events which the API and the workers saved with their changes."""
 
     def __init__(self):
-        outbox = PostgresOutbox(settings.database_url)
+        outbox = PostgresOutbox(open_database())
         publisher = RabbitPublisher(settings.broker_url, settings.retry_policy)
         self.heartbeat = process.Heartbeat(settings.heartbeat_file)
         self.pipeline = Pipeline(outbox, Broker(settings.broker_url, settings.retry_policy).depths, settings.metrics_seconds)
@@ -104,7 +110,8 @@ class Operations:
 
     def __init__(self):
         self.broker = Broker(settings.broker_url, settings.retry_policy)
-        self.pipeline = Pipeline(PostgresOutbox(settings.database_url), self.broker.depths, settings.metrics_seconds)
+        self.outbox = PostgresOutbox(open_database(pooled=False))
+        self.pipeline = Pipeline(self.outbox, self.broker.depths, settings.metrics_seconds)
 
     def status(self) -> dict[str, Any]:
         settings.check_events()
@@ -117,6 +124,10 @@ class Operations:
     def replay(self, queue: str, limit: int, event_id: str | None = None) -> int:
         settings.check_events()
         return self.broker.replay(queue_named(queue), limit, event_id)
+
+    def publish_unfinished(self) -> int:
+        settings.check_events()
+        return self.outbox.publish_unfinished()
 
 
 def configure_logging() -> None:

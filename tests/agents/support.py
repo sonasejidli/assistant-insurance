@@ -199,6 +199,9 @@ class MemoryOutbox:
     def waiting(self):
         return len(self.rows), 0.0
 
+    def publish_unfinished(self):
+        return 0
+
 
 class FakePublisher:
     """Takes events, or fails for the event types listed in failing."""
@@ -206,8 +209,10 @@ class FakePublisher:
     def __init__(self, *failing):
         self.failing = set(failing)
         self.published = []
+        self.traces = []
 
-    def publish(self, event):
+    def publish(self, event, *, trace=None):
         if event.type in self.failing:
             raise PublishFailed("NackError")
         self.published.append(event)
+        self.traces.append(trace)

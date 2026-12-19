@@ -1,0 +1,64 @@
+# For scripts/smoke_test.py only, as a project of its own (-p ia-smoke): a second, separate copy of the application
+# with invented data. It never reads App/.env, sends nothing to a model provider and opens its ports on this computer
+# only. The application containers run as in Kubernetes: read-only file system, no added rights.
+#
+# The script sets APP_ENV_FILE to a file without settings (tests/smoke/no-settings.env). Taking the file away here
+# with "env_file: !reset []" is not enough: older versions of Compose ignore that and ask for App/.env.
+x-restricted: &restricted
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
+x-settings: &settings
+  AGENTS_ENABLED: "1"
+  # Not a key: the requests go to the stand-in below.
+  OPENROUTER_API_KEY: smoke-test
+  OPENROUTER_API_BASE: http://model:8080/api/v1
+  AGENT_LLM_MODEL: stand-in/model
+  RAG_REQUIRE_PREPARED_INDEX: "1"
+  # Short waits, so that an event that has to be tried again does not take minutes.
+  EVENT_RETRY_DELAYS_SECONDS: "2,5,10"
+
+services:
+  gateway:
+    ports: !override
+      - "127.0.0.1:${SMOKE_PORT:-58080}:8000"
+
+  api:
+    <<: *restricted
+    environment: *settings
+
+  relay:
+    <<: *restricted
+    environment: *settings
+
+  worker:
+    <<: *restricted
+    environment: *settings
+    depends_on:
+      model:
+        condition: service_healthy
+
+  rabbitmq:
+    ports: !reset []
+
+  # Answers in place of the model provider, with the replies the unit tests use (tests/smoke/model_stub.py).
+  model:
+    image: insurance-assistant-english:${IMAGE_TAG:-dev}
+    command: ["python", "-m", "tests.smoke.model_stub"]
+    environment:
+      STUB_DELAY_SECONDS: ${SMOKE_MODEL_DELAY:-1}
+    volumes:
+      - ./tests:/app/tests:ro
+    read_only: true
+    cap_drop:
+      - ALL
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/', timeout=3)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12

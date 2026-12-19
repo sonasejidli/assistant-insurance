@@ -1,0 +1,54 @@
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: rabbitmq
+spec:
+  secretTargetRef:
+    - parameter: host
+      name: insurance-assistant
+      key: RABBITMQ_URL
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: worker-analysis
+spec:
+  scaleTargetRef:
+    name: worker-analysis
+  # One worker stays, so a new claim never waits for a container that loads its models for half a minute.
+  minReplicaCount: 1
+  maxReplicaCount: 6
+  pollingInterval: 15
+  # An analysis takes minutes. A worker that was added stays for a while instead of being removed between two claims.
+  cooldownPeriod: 600
+  triggers:
+    - type: rabbitmq
+      authenticationRef:
+        name: rabbitmq
+      metadata:
+        protocol: amqp
+        queueName: claims.analysis
+        mode: QueueLength
+        # One more worker for every 4 waiting events: a worker runs AGENT_WORKERS (2) analyses at a time.
+        value: "4"
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: worker-finalization
+spec:
+  scaleTargetRef:
+    name: worker-finalization
+  minReplicaCount: 1
+  maxReplicaCount: 3
+  pollingInterval: 15
+  cooldownPeriod: 300
+  triggers:
+    - type: rabbitmq
+      authenticationRef:
+        name: rabbitmq
+      metadata:
+        protocol: amqp
+        queueName: claims.finalization
+        mode: QueueLength
+        value: "10"

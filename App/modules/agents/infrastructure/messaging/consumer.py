@@ -18,9 +18,12 @@ from App.modules.agents.infrastructure.messaging import messages
 from App.modules.agents.infrastructure.messaging.connection import TIMEOUT_SECONDS, Confirmed, close, connect
 from App.modules.agents.infrastructure.messaging.topology import WORK, WorkQueue, declare
 from App.modules.agents.infrastructure.telemetry.logs import correlation
+from App.shared.infrastructure import telemetry
 
 
 log = logging.getLogger(__name__)
+PROCESSED = telemetry.counter("claims.events.processed", "Events a worker finished with: handled, sent to a retry or given up")
+DURATION = telemetry.histogram("claims.event.duration", "Time a worker spent on an event")
 RECONNECT_LIMIT_SECONDS = 30
 GATE_STEP_SECONDS = 5
 
@@ -33,6 +36,11 @@ class Route:
     wait: Callable[[], float] | None = None
 
 
+def chosen(routes: Sequence[Route], names: Sequence[str]) -> tuple[Route, ...]:
+    """The routes of the named queues, such as "analysis"."""
+    return tuple(route for route in routes if route.queue.name.rsplit(".", 1)[-1] in names)
+
+
 class Consumer:
     """Runs until stop() is called. A lost connection is opened again, and what was not acknowledged comes back.
 
@@ -42,10 +50,13 @@ class Consumer:
 
     def __init__(self, url: Callable[[], str], routes: Sequence[Route], *, concurrency: Callable[[], int],
                  policy: Callable[[], RetryPolicy], grace: Callable[[], float], beat: Callable[[], None] = lambda: None,
-                 spread: Callable[[], float] = random.random):
+                 spread: Callable[[], float] = random.random, prefetch: Callable[[], int] | None = None,
+                 queues: Callable[[], Sequence[str]] | None = None):
         self.url = url
         self.routes = routes
         self.concurrency = concurrency
+        self.prefetch = prefetch or concurrency
+        self.queues = queues
         self.policy = policy
         self.grace = grace
         self.beat = beat
@@ -84,10 +95,12 @@ class Consumer:
             declare(incoming, len(policy.delays))
             outgoing = Confirmed(connection)
             # The broker hands out at most this many unacknowledged messages per queue.
-            incoming.basic_qos(prefetch_count=size, timeout=TIMEOUT_SECONDS)
+            incoming.basic_qos(prefetch_count=self.prefetch(), timeout=TIMEOUT_SECONDS)
+            routes = chosen(self.routes, self.queues()) if self.queues else self.routes
             tags = [incoming.basic_consume(route.queue.name, partial(self._received, pool, route, outgoing, policy),
-                                           timeout=TIMEOUT_SECONDS) for route in self.routes]
-            log.info("The worker is connected to the broker and takes up to %d events at a time", size)
+                                           timeout=TIMEOUT_SECONDS) for route in routes]
+            log.info("The worker is connected to the broker, takes %s and works on up to %d events at a time",
+                     ", ".join(route.queue.name for route in routes), size)
             while not self.stopping.is_set() and not lost.is_set() and not outgoing.broken:
                 self.beat()
                 self.stopping.wait(1)
@@ -132,36 +145,53 @@ class Consumer:
                 raise Rejected("unexpected_event")
         except Rejected as exc:
             log.error("A message in %s was refused (%s)", queue.name, exc)
+            PROCESSED.add(1, {"queue": queue.name, "outcome": "dead"})
             self._bury(outgoing, channel, tag, queue, properties, body, str(exc))
             return
         event = delivery.event
         token = correlation.set(event.correlation_id)
+        attributes = {"messaging.system": "rabbitmq", "messaging.destination.name": queue.name, "event.type": event.type,
+                      "event.id": event.event_id, "correlation_id": event.correlation_id, "attempt": delivery.attempt}
         try:
-            if not self._ready(route):
-                channel.basic_nack(tag, requeue=True)
-                return
-            started = monotonic()
-            try:
-                route.handle(delivery)
-            except Rejected as exc:
-                log.error("event_dead %s", describe(queue, delivery, reason=str(exc)))
-                self._bury(outgoing, channel, tag, queue, properties, body, str(exc))
-            except Exception as exc:
-                reason = type(exc).__name__
-                if delivery.last:
-                    log.error("event_dead %s", describe(queue, delivery, reason=reason))
-                    self._bury(outgoing, channel, tag, queue, properties, body, reason)
+            # Continues the trace that the message carries, so the request, the relay and this work are one trace.
+            with telemetry.span(f"process {queue.name}", kind="consumer", parent=properties.headers or {}, root=True,
+                                attributes=attributes) as current:
+                if not self._ready(route):
+                    channel.basic_nack(tag, requeue=True)
                     return
-                # A service that asks for patience gets at least that much.
-                seconds = policy.delay(delivery.attempt, self.spread(), at_least=getattr(exc, "retry_after", 0))
-                log.warning("event_retry %s", describe(queue, delivery, reason=reason, retry_in_seconds=round(seconds, 1)))
-                self._forward(outgoing, channel, tag, queue.retry(min(delivery.attempt, len(policy.delays))),
-                              messages.retry(properties, delivery.attempt, seconds, reason), body)
-            else:
-                channel.basic_ack(tag)
-                log.info("event_handled %s", describe(queue, delivery, seconds=round(monotonic() - started, 2)))
+                started = monotonic()
+                try:
+                    route.handle(delivery)
+                except Rejected as exc:
+                    log.error("event_dead %s", describe(queue, delivery, reason=str(exc)))
+                    self._count(current, queue, "dead", started, str(exc))
+                    self._bury(outgoing, channel, tag, queue, properties, body, str(exc))
+                except Exception as exc:
+                    reason = type(exc).__name__
+                    if delivery.last:
+                        log.error("event_dead %s", describe(queue, delivery, reason=reason))
+                        self._count(current, queue, "dead", started, reason)
+                        self._bury(outgoing, channel, tag, queue, properties, body, reason)
+                        return
+                    # A service that asks for patience gets at least that much.
+                    seconds = policy.delay(delivery.attempt, self.spread(), at_least=getattr(exc, "retry_after", 0))
+                    log.warning("event_retry %s", describe(queue, delivery, reason=reason, retry_in_seconds=round(seconds, 1)))
+                    self._count(current, queue, "retry", started, reason)
+                    self._forward(outgoing, channel, tag, queue.retry(min(delivery.attempt, len(policy.delays))),
+                                  messages.retry(properties, delivery.attempt, seconds, reason), body)
+                else:
+                    channel.basic_ack(tag)
+                    self._count(current, queue, "handled", started)
+                    log.info("event_handled %s", describe(queue, delivery, seconds=round(monotonic() - started, 2)))
         finally:
             correlation.reset(token)
+
+    @staticmethod
+    def _count(current, queue: WorkQueue, outcome: str, started: float, reason: str | None = None) -> None:
+        if reason:
+            telemetry.fail(current, reason)
+        PROCESSED.add(1, {"queue": queue.name, "outcome": outcome})
+        DURATION.record(monotonic() - started, {"queue": queue.name, "outcome": outcome})
 
     def _ready(self, route: Route) -> bool:
         """Hold the event while a service it needs is being left alone. Return False if the worker stops meanwhile."""

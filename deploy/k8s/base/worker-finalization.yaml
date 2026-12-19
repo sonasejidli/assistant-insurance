@@ -1,0 +1,91 @@
+# Finishes a decision after the expert has decided. Short work that must not wait behind long analyses.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker-finalization
+  labels: &labels
+    app.kubernetes.io/name: worker-finalization
+    app.kubernetes.io/component: worker
+spec:
+  # Claim analysis is off in the base (AGENTS_ENABLED=0), and without it this process has nothing to do and would
+  # not start. An overlay that switches claim analysis on sets the number.
+  replicas: 0
+  selector:
+    matchLabels: *labels
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels: *labels
+    spec:
+      automountServiceAccountToken: false
+      # Longer than WORKER_SHUTDOWN_SECONDS (120), so running work can finish. What does not finish is delivered again.
+      terminationGracePeriodSeconds: 150
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels: *labels
+      containers:
+        - name: worker
+          image: insurance-assistant
+          command: ["python", "-m", "App.worker", "analysis"]
+          envFrom:
+            - configMapRef:
+                name: insurance-assistant
+            - secretRef:
+                name: insurance-assistant
+          env:
+            - name: WORKER_QUEUES
+              value: "finalization"
+            - name: OTEL_SERVICE_NAME
+              value: insurance-assistant-worker-finalization
+          # The process touches this file while it is connected to the broker and working.
+          startupProbe: &alive
+            exec:
+              command: ["python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/claims-worker.alive') > 60)"]
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 30
+          livenessProbe:
+            <<: *alive
+            periodSeconds: 30
+            failureThreshold: 3
+          resources:
+            requests: {cpu: 500m, memory: 1536Mi}
+            limits: {memory: 2560Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: worker-finalization
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: worker-finalization

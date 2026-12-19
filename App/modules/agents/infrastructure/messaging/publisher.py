@@ -11,11 +11,13 @@ from App.modules.agents.domain.retry import RetryPolicy
 from App.modules.agents.infrastructure.messaging.connection import TIMEOUT_SECONDS, Confirmed, close, connect
 from App.modules.agents.infrastructure.messaging.messages import encode
 from App.modules.agents.infrastructure.messaging.topology import EVENTS, QUEUES, declare
+from App.shared.infrastructure import telemetry
 
 
 log = logging.getLogger(__name__)
 # An event of these types has to reach its queue. The others have no reader yet, and the broker may drop them.
 CONSUMED = frozenset(queue.event for queue in QUEUES)
+PUBLISHED = telemetry.counter("claims.events.published", "Events handed to the broker, by type and outcome")
 
 
 class RabbitPublisher:
@@ -27,17 +29,26 @@ class RabbitPublisher:
         self.connection: pika.Connection | None = None
         self.channel: Confirmed | None = None
 
-    def publish(self, event: Envelope) -> None:
+    def publish(self, event: Envelope, *, trace: str | None = None) -> None:
+        attributes = {"messaging.system": "rabbitmq", "messaging.destination.name": EVENTS, "event.type": event.type,
+                      "event.id": event.event_id, "correlation_id": event.correlation_id}
+        outcome = "failed"
         try:
-            channel = self._open()
-            body, properties = encode(event)
-            channel.publish(EVENTS, event.type, body, properties, mandatory=event.type in CONSUMED)
-        except PublishFailed:
-            self.close()
-            raise
-        except Exception as exc:
-            self.close()
-            raise PublishFailed(type(exc).__name__) from None
+            # Continues the trace of the request or the work that wrote the event. Without one a new trace starts here.
+            with telemetry.span(f"publish {event.type}", kind="producer", parent=trace, root=True, attributes=attributes):
+                try:
+                    channel = self._open()
+                    body, properties = encode(event, telemetry.current_trace())
+                    channel.publish(EVENTS, event.type, body, properties, mandatory=event.type in CONSUMED)
+                except PublishFailed:
+                    self.close()
+                    raise
+                except Exception as exc:
+                    self.close()
+                    raise PublishFailed(type(exc).__name__) from None
+            outcome = "ok"
+        finally:
+            PUBLISHED.add(1, {"event.type": event.type, "outcome": outcome})
 
     def _open(self) -> Confirmed:
         if self.channel is None:

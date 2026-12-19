@@ -1,0 +1,15 @@
+# For the tests of the read replica (tests/shared/test_postgres.py and the claim-list tests): a primary and its replica,
+# reachable from this computer. A project of its own, so nothing else is touched:
+#
+#   POSTGRES_PASSWORD=repltest docker compose -p ia-repl -f docker-compose.yml -f deploy/compose/replication.yml \
+#     -f deploy/compose/replication.test.yml up -d --wait postgres postgres-replica
+#
+#   REPLICATION_PRIMARY_TEST_URL=postgresql://insurance:repltest@127.0.0.1:55433/insurance
+#   REPLICATION_REPLICA_TEST_URL=postgresql://insurance:repltest@127.0.0.1:55434/insurance
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:55433:5432"
+  postgres-replica:
+    ports:
+      - "127.0.0.1:55434:5432"

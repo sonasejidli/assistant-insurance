@@ -1,6 +1,6 @@
 """PostgreSQL storage of analyses and of the decisions made on them."""
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 import logging
@@ -16,8 +16,8 @@ from App.modules.agents.domain.decision import Review
 from App.modules.agents.domain.events import Event
 from App.modules.agents.domain.state import Analysis, AnalysisState, Job, Status
 from App.modules.agents.infrastructure.persistence import postgres_outbox
-from App.modules.agents.infrastructure.persistence.connection import connect
 from App.shared.application.errors import StorageFailure
+from App.shared.infrastructure.postgres import Database
 
 
 log = logging.getLogger(__name__)
@@ -28,14 +28,20 @@ SELECT: LiteralString = """
 
 
 class PostgresAnalyses:
-    def __init__(self, url: Callable[[], str]):
-        self.url = url
+    """Everything is read and written on the primary, except the lists of find().
+
+    A single analysis decides what an expert sees and may do, and the workflow acts on its status, so neither
+    may come from a replica that is behind.
+    """
+
+    def __init__(self, database: Database):
+        self.database = database
 
     @contextmanager
     def _open(self) -> Iterator[psycopg.Cursor[DictRow]]:
-        """Open a transaction. Leaving the block commits, and an exception rolls everything back."""
+        """Open a transaction on the primary. Leaving the block commits, and an exception rolls everything back."""
         try:
-            with connect(self.url()) as db:
+            with self.database.transaction() as db:
                 yield db.cursor(row_factory=dict_row)
         except psycopg.Error as exc:
             log.error("Analysis storage failure (%s)", type(exc).__name__)
@@ -56,12 +62,22 @@ class PostgresAnalyses:
         return read(row) if row else None
 
     def find(self, *, submitted_by: str | None, status: Status | None, limit: int) -> list[Analysis]:
-        with self._open() as db:
-            rows = db.execute(
+        """A list for an overview. It may come from the replica and then lag behind by the configured seconds at most.
+
+        Nothing is decided from it: opening an analysis and every change read the primary again.
+        """
+        def select(db: psycopg.Connection) -> list[DictRow]:
+            return db.cursor(row_factory=dict_row).execute(
                 SELECT + """WHERE (%(submitted_by)s::text IS NULL OR a.submitted_by = %(submitted_by)s)
                               AND (%(status)s::text IS NULL OR a.status = %(status)s)
                             ORDER BY a.created_at DESC LIMIT %(limit)s""",
                 {"submitted_by": submitted_by, "status": status, "limit": limit}).fetchall()
+
+        try:
+            rows = self.database.read(select)
+        except psycopg.Error as exc:
+            log.error("Analysis storage failure (%s)", type(exc).__name__)
+            raise StorageFailure("analysis_storage_error") from None
         return [read(row) for row in rows]
 
     def update(self, analysis_id: str, status: Status, *, expected: Status, state: AnalysisState | None = None,
@@ -118,7 +134,8 @@ class PostgresAnalyses:
     def lock(self, analysis_id: str, *, wait: bool = False):
         """PostgreSQL releases the lock with the connection, also when the process dies."""
         try:
-            db = connect(self.url(), autocommit=True)
+            # Its own connection, outside the pool: the lock belongs to the connection and ends with it.
+            db = self.database.dedicated(autocommit=True)
         except psycopg.Error:
             raise StorageFailure("analysis_storage_error") from None
         with db:

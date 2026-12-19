@@ -183,6 +183,23 @@ class SettingsTests(unittest.TestCase):
                               settings.breaker_failures(), settings.breaker_cooldown_seconds(), settings.statement_timeout_ms(),
                               settings.shutdown_seconds()), (4, 1.0, 50, 5, 30.0, 30_000, 120.0))
 
+    def test_a_worker_takes_both_queues_and_as_many_events_as_it_has_threads_unless_told_otherwise(self):
+        with patch.dict(os.environ, {**self.ENABLED, "AGENT_WORKERS": "3"}):
+            for name in ("WORKER_QUEUES", "EVENT_PREFETCH", "DB_POOL_SIZE", "DATABASE_READ_URL", "DATABASE_READ_MAX_LAG_SECONDS"):
+                os.environ.pop(name, None)
+            self.assertEqual((settings.queues(), settings.prefetch(), settings.db_pool_size(), settings.database_read_url(),
+                              settings.read_max_lag_seconds()), (("analysis", "finalization"), 3, 4, "", 2.0))
+            with patch.dict(os.environ, {"WORKER_QUEUES": " finalization ", "EVENT_PREFETCH": "8", "DB_POOL_SIZE": "2",
+                                         "DATABASE_READ_MAX_LAG_SECONDS": "0.5"}):
+                self.assertEqual((settings.queues(), settings.prefetch(), settings.db_pool_size(), settings.read_max_lag_seconds()),
+                                 (("finalization",), 8, 2, 0.5))
+
+    def test_wrong_scaling_settings_are_refused_before_any_work_starts(self):
+        for changes in ({"WORKER_QUEUES": "documents"}, {"WORKER_QUEUES": ","}, {"EVENT_PREFETCH": "0"}, {"DB_POOL_SIZE": "-1"},
+                        {"DB_POOL_SIZE": "many"}, {"DATABASE_READ_MAX_LAG_SECONDS": "-1"}):
+            with self.subTest(changes=changes), patch.dict(os.environ, {**self.ENABLED, **changes}), self.assertRaises(ValueError):
+                settings.check_events()
+
     def test_the_attempts_follow_from_the_list_of_waits(self):
         with patch.dict(os.environ, {"EVENT_RETRY_DELAYS_SECONDS": "0.5, 2", "EVENT_RETRY_JITTER": "0"}):
             self.assertEqual((settings.retry_policy(), settings.retry_policy().max_attempts), (RetryPolicy((0.5, 2.0), 0.0), 3))

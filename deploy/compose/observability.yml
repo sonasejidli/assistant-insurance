@@ -1,0 +1,53 @@
+# Adds a collector, Prometheus with alert rules and Jaeger, and makes the API, the workers and the relay report to them.
+#
+#   docker compose --env-file App/.env -f docker-compose.yml -f deploy/compose/observability.yml up -d
+#
+# Prometheus: http://127.0.0.1:9090   Jaeger: http://127.0.0.1:16686   (this computer only)
+# For looking at the application. A production installation points OTEL_EXPORTER_OTLP_ENDPOINT at its own collector.
+x-telemetry: &telemetry
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  # The share of traces that is kept. 1 keeps all, which suits a test and not a busy installation.
+  OTEL_TRACES_SAMPLER: parentbased_traceidratio
+  OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-1}
+  OTEL_METRIC_EXPORT_INTERVAL: "15000"
+  OTEL_LOGS_EXPORTER: otlp
+  LOG_FORMAT: json
+
+services:
+  api:
+    environment: *telemetry
+  relay:
+    environment: *telemetry
+  worker:
+    environment: *telemetry
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./deploy/observability/collector.yaml:/etc/otelcol/config.yaml:ro
+    depends_on:
+      - jaeger
+    restart: unless-stopped
+
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
+    ports:
+      - "127.0.0.1:${JAEGER_PORT:-16686}:16686"
+    restart: unless-stopped
+
+  prometheus:
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=7d"]
+    volumes:
+      - ./deploy/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-storage:/prometheus
+    ports:
+      - "127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"
+    depends_on:
+      - otel-collector
+    restart: unless-stopped
+
+volumes:
+  prometheus-storage:

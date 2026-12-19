@@ -71,6 +71,14 @@ REDIS_URL = os.getenv("REDIS_URL", "").strip()
 RERANK_CACHE_TTL_SECONDS = int(os.getenv("RERANK_CACHE_TTL_SECONDS", "86400"))
 if RERANK_CACHE_TTL_SECONDS < 1:
     raise ValueError("RERANK_CACHE_TTL_SECONDS must be positive")
+# How long the passages found for a question are reused. 0 searches every time. Needs REDIS_URL.
+SEARCH_CACHE_TTL_SECONDS = int(os.getenv("SEARCH_CACHE_TTL_SECONDS", "300"))
+# How long a request waits for an identical search that is already running, before it searches itself.
+SEARCH_CACHE_WAIT_SECONDS = float(os.getenv("SEARCH_CACHE_WAIT_SECONDS", "5"))
+if SEARCH_CACHE_TTL_SECONDS < 0 or not 0 <= SEARCH_CACHE_WAIT_SECONDS <= 60:
+    raise ValueError("SEARCH_CACHE_TTL_SECONDS must not be negative and SEARCH_CACHE_WAIT_SECONDS must be between 0 and 60")
+# The build that runs, set in the image. Part of the cache keys, so that a new build never reuses the results of another.
+APP_REVISION = os.getenv("APP_REVISION", "").strip()
 # Selected on the tuning split by evaluation/tune_bm25.py.
 BM25_K1 = 0.3
 BM25_B = 0.0

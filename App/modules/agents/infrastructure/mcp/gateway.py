@@ -15,9 +15,11 @@ from mcp.client.streamable_http import streamable_http_client
 from App.modules.agents.application.ports import ToolFailed, Unavailable
 from App.modules.agents.domain.state import AgentName
 from App.modules.agents.infrastructure.mcp.servers import Server, Servers, load_servers
+from App.shared.infrastructure import telemetry
 
 
 log = logging.getLogger(__name__)
+TOOL_CALLS = telemetry.counter("agents.tool.calls", "Calls of a tool server, by agent, tool and outcome")
 
 
 @asynccontextmanager
@@ -53,14 +55,21 @@ class McpToolGateway:
         server = self.servers().find(agent, tool)
         if server is None:
             return None
+        outcome = "error"
         try:
-            return anyio.run(self._call, server, tool, arguments)
+            # The arguments and the reply describe a contract or a person and stay out of the span.
+            with telemetry.span(f"tool {tool}", kind="client", attributes={"agent": agent, "tool": tool}):
+                result = anyio.run(self._call, server, tool, arguments)
+            outcome = "ok"
+            return result
         except Exception as exc:
             # The message may quote the request or the reply, so only the type is logged.
             log.warning("MCP tool %s failed for the %s agent (%s)", tool, agent, type(exc).__name__)
             if unreachable(exc):
                 raise Unavailable(f"tool:{tool}") from None
             raise ToolFailed(tool) from None
+        finally:
+            TOOL_CALLS.add(1, {"agent": agent, "tool": tool, "outcome": outcome})
 
     async def _call(self, server: Server, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         with anyio.fail_after(server.timeout_seconds):

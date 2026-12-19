@@ -26,7 +26,7 @@ class RelayEvents:
             for pending in batch.events:
                 event = pending.event
                 try:
-                    self.publisher.publish(event)
+                    self.publisher.publish(event, trace=pending.trace)
                 except PublishFailed as exc:
                     wait = backoff(pending.attempts + 1)
                     batch.postponed(event.event_id, wait, str(exc))
