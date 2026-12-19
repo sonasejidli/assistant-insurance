@@ -47,7 +47,8 @@ data:
           proxy_set_header Host $host;
           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
           proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
-          proxy_set_header X-Request-ID $request_id;
+          # X-Request-ID is passed on as the browser sent it. The API returns it, and the page refuses an answer
+          # that carries another one, so it must never be replaced here.
           proxy_connect_timeout 3s;
           proxy_read_timeout 180s;
           # A request is never sent a second time. One that saves a claim or a decision could be saved twice.
