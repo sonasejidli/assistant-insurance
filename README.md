@@ -509,7 +509,7 @@ python -m unittest tests.shared.test_postgres tests.agents.infrastructure.test_p
 docker compose -p ia-repl -f docker-compose.yml -f deploy/compose/replication.yml -f deploy/compose/replication.test.yml down --volumes
 ```
 
-`python scripts/smoke_test.py --build` starts the whole application a second time under the project name `ia-smoke` with two API containers, two workers and two relays, kills and restarts parts of it and checks that no request and no claim is lost. It uses invented data and a stand-in for the model provider. `scripts/load_test.js` is a k6 load test for that stack. [docs/operations.md](docs/operations.md#checks) describes both.
+`python scripts/smoke_test.py --build` starts the whole application a second time under the project name `ia-smoke` with two API containers, two workers and two relays, kills and restarts parts of it and checks that no request and no claim is lost. It uses invented data and a stand-in for the model provider. `scripts/load_test.js` is a k6 load test for that stack. `python scripts/mcp_conformance.py` checks the connection of the agents to MCP servers with the conformance tests of the protocol. [docs/operations.md](docs/operations.md#checks) describes all three.
 
 Tests that need a server carry the `@integration` marker from `tests/integration.py`. Without the server's variable they are skipped. CI sets `INTEGRATION_TESTS_REQUIRED=1`, which turns a missing or unreachable server into a failure.
 
@@ -546,7 +546,7 @@ evaluation/          Benchmarks, reviews and answer scoring
 data/                Legal documents and source versions
 tests/               Tests, in one folder per module and layer
 deploy/              Gateway, read replica, backup, monitoring and smoke-test overlays for Compose, and Kubernetes manifests
-scripts/             Smoke test and load test of the running application
+scripts/             Smoke test and load test of the running application, conformance check of the MCP connection
 docs/operations.md   How to run, scale, fail over, update and monitor
 Dockerfile           Application image definition
 docker-compose.yml   Local container configuration
