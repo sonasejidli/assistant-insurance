@@ -2,6 +2,8 @@
 
 from collections.abc import Callable
 from dataclasses import fields
+import json
+import logging
 from time import perf_counter
 from typing import Any
 
@@ -14,6 +16,7 @@ from App.modules.agents.application.ports import AgentModel, LegalSearch, StepLo
 from App.modules.agents.domain.state import AgentName, AnalysisState, Step
 
 
+log = logging.getLogger(__name__)
 # The field of the state that each agent fills.
 RESULTS: dict[AgentName, str] = {"claims": "facts", "policy": "coverage", "legal": "legal", "risk": "risks"}
 
@@ -44,6 +47,10 @@ class AgentTeam:
             output={} if finding is None else counts(finding), error=", ".join(session.errors) or None,
         )
         self.log(analysis_id, step)
+        for reply, *problems in session.refusals:
+            # Why the reply of a tool was refused: the fields and the rules they broke. No value of the reply is written.
+            log.warning("agent_tool_reply_refused %s", json.dumps(
+                {"analysis_id": analysis_id, "agent": name, "reply": reply, "problems": problems}))
         return finding, step
 
 

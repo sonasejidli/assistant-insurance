@@ -85,6 +85,8 @@ export interface ClaimDetails extends ClaimSummary {
       limit: string | null;
       deductible: string | null;
       currency: string | null;
+      /** From the insurer's system, for damage to property only. Absent in analyses made before it existed. */
+      property_limit?: string | null;
     };
     clause: string | null;
     exclusions: { quote: string; explanation: string }[];

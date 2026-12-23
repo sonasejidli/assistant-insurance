@@ -6,7 +6,7 @@ from decimal import Decimal
 import unittest
 
 from App.modules.agents.domain.claim import ClaimFacts
-from App.modules.agents.domain.coverage import Coverage, Exclusion, PolicyTerms, assess_coverage
+from App.modules.agents.domain.coverage import Coverage, Exclusion, PolicyTerms, assess_coverage, outside
 from App.modules.agents.domain.decision import InvalidReview, Recommendation, Review, finalize, recommend
 from App.modules.agents.domain.grounding import amounts, quoted, quotes_amount
 from App.modules.agents.domain.legal import LegalEvidence, Passage, SourceReference, applies, cite, legal_warnings
@@ -68,6 +68,14 @@ class CoverageTests(unittest.TestCase):
                             (date(2027, 1, 1), "not_covered")):
             self.assertEqual(self.assess(facts=replace(FACTS, event_date=day))[0], status, day)
 
+    def test_both_days_of_a_period_belong_to_it_and_a_missing_day_puts_nothing_outside(self):
+        start, end = date(2026, 1, 1), date(2026, 12, 31)
+        for day, expected in ((date(2025, 12, 31), True), (start, False), (end, False), (date(2027, 1, 1), True), (None, False)):
+            self.assertIs(outside(day, start, end), expected, day)
+        self.assertIs(outside(date(2027, 1, 1), start, None), False)
+        self.assertIs(outside(date(2025, 1, 1), None, end), False)
+        self.assertIs(outside(date(2025, 1, 1), None, None), False)
+
     def test_exclusions_and_refusals(self):
         self.assertEqual(self.assess(exclusions=(Exclusion("racing", ""),)), ("not_covered", ("exclusion_applies",)))
         self.assertEqual(self.assess(opinion="not_covered"), ("not_covered", ("clause_denies_coverage",)))
@@ -110,8 +118,8 @@ class CitationTests(unittest.TestCase):
 
 
 class RiskTests(unittest.TestCase):
-    def kinds(self, facts=FACTS, coverage=COVERED, related=(), days=30):
-        return {risk.kind: risk.severity for risk in rule_risks(facts, coverage, LEGAL, related, early_claim_days=days)}
+    def kinds(self, facts=FACTS, coverage=COVERED, related=(), days=30, **more):
+        return {risk.kind: risk.severity for risk in rule_risks(facts, coverage, LEGAL, related, early_claim_days=days, **more)}
 
     def test_an_ordinary_claim_only_mentions_the_unverified_contract(self):
         self.assertEqual(self.kinds(), {"contract_not_verified": "low"})
@@ -126,12 +134,34 @@ class RiskTests(unittest.TestCase):
             "documents_not_attached": {"facts": replace(FACTS, missing_documents=("invoice",))},
             "other_claim_for_same_date": {"related": (RelatedClaim("C-2", FACTS.event_date),)},
             "event_outside_policy_period": {"coverage": replace(COVERED, reasons=("event_outside_policy_period",))},
+            "event_outside_recorded_period": {"coverage": replace(COVERED, status="undetermined", reasons=("event_outside_recorded_period",))},
+            "claim_exceeds_property_limit": {"coverage": replace(COVERED, terms=replace(TERMS, property_limit=Decimal(1200)))},
             "contract_terms_not_in_text": {"coverage": replace(COVERED, unsupported=("limit",))},
         }
         for kind, changes in cases.items():
             with self.subTest(kind=kind):
                 self.assertEqual(set(self.kinds(**changes)) - {"contract_not_verified"}, {kind})
         self.assertNotIn("other_claim_for_same_date", self.kinds(related=(RelatedClaim("C-2", date(2026, 1, 2)),)))
+
+    def test_the_period_of_the_record_is_shown_with_its_days_and_is_a_high_risk(self):
+        coverage = replace(COVERED, status="undetermined", reasons=("event_outside_recorded_period", "contract_differs_from_record"),
+                           terms=replace(TERMS, start=date(2026, 6, 1)))
+        risk, = (risk for risk in rule_risks(FACTS, coverage, LEGAL, early_claim_days=30) if risk.kind == "event_outside_recorded_period")
+        self.assertEqual((risk.severity, risk.origin, risk.evidence), ("high", "rule", ("2026-05-12", "2026-06-01", "2026-12-31")))
+
+    def test_the_limit_for_property_is_compared_in_its_own_currency_only(self):
+        limited = replace(COVERED, terms=replace(TERMS, property_limit=Decimal(1200)))
+        self.assertIn("claim_exceeds_property_limit", self.kinds(coverage=limited))
+        self.assertNotIn("claim_exceeds_property_limit", self.kinds(replace(FACTS, claimed_amount=Decimal(1200)), limited))
+        self.assertNotIn("claim_exceeds_property_limit", self.kinds(replace(FACTS, currency="USD"), limited))
+        self.assertNotIn("claim_exceeds_limit", self.kinds(coverage=limited))
+
+    def test_a_contract_handed_in_for_a_number_the_insurer_does_not_know(self):
+        unknown = Coverage("undetermined", ("policy_not_found",), "none")
+        self.assertEqual(self.kinds(coverage=unknown, contract_submitted=True), {"contract_for_unknown_policy": "high"})
+        self.assertEqual(self.kinds(coverage=unknown), {})
+        self.assertNotIn("contract_for_unknown_policy", self.kinds(contract_submitted=True))
+        self.assertNotIn("contract_for_unknown_policy", self.kinds(coverage=Coverage("undetermined", ("no_contract",), "none"), contract_submitted=True))
 
     def test_the_early_claim_threshold_is_a_setting(self):
         facts = replace(FACTS, event_date=date(2026, 1, 31))  # 30 days after the start
@@ -155,6 +185,10 @@ class RecommendationTests(unittest.TestCase):
             ({"facts": replace(FACTS, missing_information=("event_date",))}, "request_information", None),
             ({"facts": replace(FACTS, missing_documents=("invoice",))}, "request_information", None),
             ({"coverage": Coverage("undetermined", ("no_contract",), "none")}, "request_information", None),
+            ({"coverage": Coverage("undetermined", ("policy_not_found",), "none")}, "request_information", None),
+            ({"coverage": replace(COVERED, status="undetermined", reasons=("contract_differs_from_record",))}, None, None),
+            ({"coverage": replace(COVERED, status="undetermined", reasons=("event_outside_recorded_period",))}, None, None),
+            ({"coverage": replace(COVERED, status="not_covered", reasons=("exclusion_applies", "contract_differs_from_record"))}, "deny", None),
             ({"coverage": replace(COVERED, status="undetermined")}, None, None),
             ({"risks": high}, None, None),
             ({"risks": RiskAssessment((Risk("inconsistent_amounts", "medium", "model"),))}, None, None),
@@ -169,6 +203,26 @@ class RecommendationTests(unittest.TestCase):
                 result = self.recommend(**changes)
                 self.assertEqual((result.outcome, result.amount), (outcome, amount))
                 self.assertTrue(result.reasons)
+
+    def test_the_limit_for_property_never_cuts_an_amount_by_itself(self):
+        """Nobody has established which part of a claim is damage to property, so above that limit the expert decides."""
+        def limited(amount, **terms):
+            return self.recommend(coverage=replace(COVERED, terms=replace(TERMS, property_limit=Decimal(amount), **terms)))
+
+        above = limited(1200)
+        self.assertEqual((above.outcome, above.amount, above.currency), (None, None, None))
+        self.assertEqual(above.reasons, ("clause_grants_coverage", "claim_exceeds_property_limit"))
+        for amount in ("1200.50", "9000"):
+            within = limited(amount)
+            self.assertEqual((within.outcome, within.amount, within.reasons), ("approve", Decimal("1200.50"), ("clause_grants_coverage",)))
+        # The limit of the contract still cuts, whatever the limit for property is.
+        both = self.recommend(replace(FACTS, claimed_amount=Decimal(9000)), replace(COVERED, terms=replace(TERMS, property_limit=Decimal(9000))))
+        self.assertEqual((both.outcome, both.amount, both.reasons), ("approve", Decimal(5000), ("clause_grants_coverage", "amount_reduced_to_limit")))
+        over_both = self.recommend(replace(FACTS, claimed_amount=Decimal(9000)), replace(COVERED, terms=replace(TERMS, property_limit=Decimal(8000))))
+        self.assertEqual((over_both.outcome, over_both.amount), (None, None))
+        self.assertEqual(limited(1200, limit=None).outcome, None)
+        other_currency = self.recommend(replace(FACTS, currency="USD"), replace(COVERED, terms=replace(TERMS, property_limit=Decimal(1))))
+        self.assertEqual(other_currency.reasons, ("currency_unclear",))
 
     def test_a_deductible_is_pointed_out_and_not_subtracted(self):
         result = self.recommend(coverage=replace(COVERED, terms=replace(TERMS, deductible=Decimal(100))))

@@ -377,6 +377,46 @@ describe("expert review", () => {
     expect(screen.getAllByText(text.code("missing_documents"))).toHaveLength(1);
   });
 
+  it("shows the limit for damage to property beside the limit of the contract", async () => {
+    await review(
+      {},
+      {
+        ...CLAIM,
+        coverage: {
+          ...CLAIM.coverage!,
+          status: "undetermined",
+          reasons: ["event_outside_recorded_period", "contract_differs_from_record"],
+          contract: "insurer_system",
+          terms: { ...CLAIM.coverage!.terms, property_limit: "40000" },
+        },
+      },
+    );
+    const coverage = screen
+      .getByRole("heading", { name: text.details.coverage })
+      .closest("section")!;
+    for (const shown of [
+      text.code("event_outside_recorded_period"),
+      text.code("contract_differs_from_record"),
+      text.code("property_limit"),
+      "40 000,00 AZN",
+      "5 000,00 AZN",
+    ])
+      expect(within(coverage).getByText(shown)).toBeInTheDocument();
+  });
+
+  it("names every new reason in words", () => {
+    for (const code of [
+      "policy_not_found",
+      "contract_not_confirmed",
+      "contract_differs_from_record",
+      "event_outside_recorded_period",
+      "claim_exceeds_property_limit",
+      "contract_for_unknown_policy",
+      "property_limit",
+    ])
+      expect(text.code(code)).not.toBe(code);
+  });
+
   it("accepts the recommendation only after it was chosen", async () => {
     const request = await review({
       [decide]: { body: DECIDED },

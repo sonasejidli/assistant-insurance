@@ -21,6 +21,8 @@ class PolicyTerms:
     limit: Decimal | None = None
     deductible: Decimal | None = None
     currency: str | None = None
+    # What the insurer's system pays at most for damage to property. It says nothing about other damage.
+    property_limit: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -41,6 +43,11 @@ class Coverage:
     insurance_type: InsuranceType | None = None  # None: the contract does not say
 
 
+def outside(day: date | None, start: date | None, end: date | None) -> bool:
+    """Tell whether the day lies before the start or after the end. Both days of the period belong to it."""
+    return bool(day and ((start and day < start) or (end and day > end)))
+
+
 def assess_coverage(facts: ClaimFacts, terms: PolicyTerms, *, opinion: CoverageStatus, clause: str | None,
                     exclusions: tuple[Exclusion, ...], contract: ContractSource, unsupported: tuple[str, ...] = (),
                     insurance_type: InsuranceType | None = None) -> Coverage:
@@ -48,7 +55,7 @@ def assess_coverage(facts: ClaimFacts, terms: PolicyTerms, *, opinion: CoverageS
     def result(status: CoverageStatus, *reasons: str) -> Coverage:
         return Coverage(status, reasons, contract, terms, clause, exclusions, unsupported, insurance_type)
 
-    if facts.event_date and ((terms.start and facts.event_date < terms.start) or (terms.end and facts.event_date > terms.end)):
+    if outside(facts.event_date, terms.start, terms.end):
         return result("not_covered", "event_outside_policy_period")
     if exclusions:
         return result("not_covered", "exclusion_applies")

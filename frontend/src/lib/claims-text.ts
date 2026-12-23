@@ -48,6 +48,11 @@ const codes: Record<string, string> = {
   event_date_unknown: "Hadisənin tarixi məlum deyil",
   policy_period_unknown: "Müqavilənin müddəti məlum deyil",
   no_contract: "Müqavilə təqdim edilməyib",
+  policy_not_found: "Bu nömrə ilə müqavilə sığortaçının sistemində tapılmadı",
+  contract_not_confirmed: "Müqavilə hələ təsdiqlənməyib",
+  contract_differs_from_record: "Müqavilənin mətni sığortaçının sistemindəki şərtlərdən fərqlənir",
+  event_outside_recorded_period:
+    "Hadisə sığortaçının sistemindəki müddətdən kənardadır, müqavilənin mətni isə bunu təsdiqləmir",
   submitted: "İddiaçının təqdim etdiyi mətn",
   insurer_system: "Sığortaçının sistemi",
   none: "Yoxdur",
@@ -70,6 +75,7 @@ const codes: Record<string, string> = {
   analysis_incomplete: "Təhlil tamamlanmayıb",
   currency_unclear: "Valyuta aydın deyil",
   amount_reduced_to_limit: "Məbləğ sığorta məbləğinin həddinə endirilib",
+  claim_exceeds_property_limit: "Tələb əmlaka dəyən zərər üzrə sığorta məbləğindən çoxdur",
   deductible_not_subtracted: "Azadolma məbləği çıxılmayıb, onu ekspert nəzərə almalıdır",
   // Law
   source_not_in_force: "İstinad edilən qanun qüvvədə deyil",
@@ -85,6 +91,8 @@ const codes: Record<string, string> = {
   claim_exceeds_limit: "Tələb sığorta məbləğindən çoxdur",
   contract_terms_not_in_text: "Bəzi müqavilə şərtləri mətndə tapılmayıb",
   contract_not_verified: "Müqavilə sığortaçının sistemində yoxlanılmayıb",
+  contract_for_unknown_policy:
+    "İddiaçı müqavilə təqdim edib, lakin onun nömrəsi sığortaçının sistemində tapılmadı",
   related_claims_not_checked: "Əlaqəli iddiaları yoxlamaq mümkün olmadı",
   contradictions_not_checked: "Ziddiyyətləri yoxlamaq mümkün olmadı",
   inconsistent_statements: "Məlumatlar bir-birinə ziddir",
@@ -101,6 +109,7 @@ const codes: Record<string, string> = {
   start: "Müqavilənin başlanğıcı",
   end: "Müqavilənin sonu",
   limit: "Sığorta məbləği",
+  property_limit: "Əmlaka dəyən zərər üzrə sığorta məbləği",
   deductible: "Azadolma məbləği",
   clause: "Müqavilənin bəndi",
   exclusions: "İstisnalar",

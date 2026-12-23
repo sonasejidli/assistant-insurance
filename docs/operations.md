@@ -297,7 +297,7 @@ The request log of the web server itself (uvicorn) is switched off, because it w
 
 Lines about outgoing requests (`HTTP Request: POST http://qdrant:6333/...`) name the address that the application called. It puts nothing a person sent into those addresses, and keys travel in headers.
 
-**What traces, metrics and the JSON logs never hold:** the text of a question, a claim, a contract or an answer, e-mail addresses, the query string of a request, and the text of an exception (only its type). Spans name the route (`POST /claims/analyses`), not the address that was asked. The telemetry that the web framework would add by itself is switched off, because it records query strings and the values of refused requests.
+**What traces, metrics and the JSON logs never hold:** the text of a question, a claim, a contract or an answer, e-mail addresses, the query string of a request, and the text of an exception (only its type). When the reply of an MCP tool is refused, the log line `agent_tool_reply_refused` names the fields of the reply and the rules they broke (`end: date_not_iso`), never a value. Spans name the route (`POST /claims/analyses`), not the address that was asked. The telemetry that the web framework would add by itself is switched off, because it records query strings and the values of refused requests.
 
 ### Metrics and alerts
 

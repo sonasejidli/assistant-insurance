@@ -5,6 +5,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from App.modules.agents.application.outputs import BrokenRule
 from App.modules.agents.application.ports import AgentModel, ToolFailed, Unavailable
 from App.modules.agents.domain.redaction import redact
 
@@ -31,6 +32,7 @@ class Session:
         self.tolerant = tolerant
         self.calls = self.input_chars = self.input_tokens = self.output_tokens = 0
         self.errors: list[str] = []
+        self.refusals: list[tuple[str, ...]] = []  # for each reply of a tool that was refused: the rules it broke
 
     def ask[T: BaseModel](self, task: str, data: dict[str, Any], output: type[T], *, language: str) -> T:
         schema = json.dumps(output.model_json_schema(), ensure_ascii=False)
@@ -60,6 +62,8 @@ class Session:
         if isinstance(exc, Unavailable) and not self.tolerant:
             raise exc
         self.errors.append(type(exc).__name__)
+        if isinstance(exc, ToolFailed) and exc.problems:
+            self.refusals.append(exc.problems)
 
 
 def json_object(text: str) -> str:
@@ -70,5 +74,17 @@ def json_object(text: str) -> str:
 def tool_result[T: BaseModel](kind: type[T], data: dict[str, Any]) -> T:
     try:
         return kind.model_validate_json(json.dumps(data).replace("\\u0000", ""))
-    except ValidationError:
-        raise ToolFailed("unexpected_result") from None
+    except ValidationError as exc:
+        raise ToolFailed("unexpected_result", (kind.__name__, *broken_rules(exc))) from None
+
+
+def broken_rules(exc: ValidationError) -> tuple[str, ...]:
+    """Name the fields of a reply and the rules they broke, without any value of the reply and without a message.
+
+    A field is named by its place, such as "end" or "documents.0.text", and "reply" stands for the reply as a whole.
+    The rule is the code of a BrokenRule, or else the error type of pydantic, such as "greater_than".
+    """
+    def rule(item) -> str:
+        own = item.get("ctx", {}).get("error")
+        return f"{'.'.join(map(str, item['loc'])) or 'reply'}: {own if isinstance(own, BrokenRule) else item['type']}"
+    return tuple(rule(item) for item in exc.errors(include_input=False, include_url=False)[:10])

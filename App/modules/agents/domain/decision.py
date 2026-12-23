@@ -69,6 +69,10 @@ def recommend(facts: ClaimFacts | None, coverage: Coverage | None, legal: LegalE
     if facts.claimed_amount is None or facts.currency is None or (terms.currency or facts.currency) != facts.currency:
         return Recommendation(None, ("currency_unclear", *notes))
     amount, reasons = facts.claimed_amount, coverage.reasons
+    if terms.property_limit is not None and facts.claimed_amount > terms.property_limit:
+        # This limit concerns damage to property only. Which part of the claim that is, nobody has established,
+        # so no amount is recommended and the expert applies the limit.
+        return Recommendation(None, (*reasons, "claim_exceeds_property_limit", *notes))
     if terms.limit is not None and amount > terms.limit:
         amount, reasons = terms.limit, (*reasons, "amount_reduced_to_limit")
     if terms.deductible:

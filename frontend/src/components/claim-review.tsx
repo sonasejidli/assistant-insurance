@@ -142,6 +142,10 @@ function Coverage({ coverage }: { coverage: ClaimDetails["coverage"] }) {
                   `${formatDay(terms.start ?? "?")} – ${formatDay(terms.end ?? "?")}`,
               ],
               [text.code("limit"), formatAmount({ ...terms, amount: terms.limit })],
+              [
+                text.code("property_limit"),
+                formatAmount({ ...terms, amount: terms.property_limit ?? null }),
+              ],
               [text.code("deductible"), formatAmount({ ...terms, amount: terms.deductible })],
               [copy.unsupported, labels(coverage.unsupported).join(", ")],
             ]}

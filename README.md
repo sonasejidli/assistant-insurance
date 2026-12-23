@@ -281,11 +281,11 @@ supervisor -> claims -> policy -> legal -> risk -> recommendation -> human revie
 ```
 
 - **Claims** extracts events, dates, amounts and missing documents. **Policy** checks the contract. **Legal** searches the index of this application. **Risk** compares everything and looks for contradictions.
-- A value, clause or legal finding counts only if its quote occurs in the text. Legal references are copied from the index, never written by the model. The **Legal** agent uses only laws that fit the type of insurance in the contract. It lists the sources it left out in `excluded_sources`. Dates, limits and the recommendation are computed in code.
+- A value, clause or legal finding counts only if its quote occurs in the text, or if the insurer's system states it as a field of its own (see `get_policy` below). Legal references are copied from the index, never written by the model. The **Legal** agent uses only laws that fit the type of insurance in the contract. It lists the sources it left out in `excluded_sources`. Dates, limits and the recommendation are computed in code.
 - If a model, a tool or the search does not answer, the analysis is tried again later and the agents that had finished do not run again. If the last attempt fails too, or an agent fails for another reason, the case goes to the expert without a recommendation.
 - `approve` accepts the recommendation, `edit` replaces it, and `reject` closes the case without a decision. To deny a claim, approve a recommendation to deny it or edit the outcome. `reject` and `edit` need a comment.
 - The graph pauses in PostgreSQL, so a decision can come after a restart. The reviewer, time, comment and changes are kept in `claim_reviews`, and they are saved before the route answers, whatever happens to the worker afterwards. The saved progress is deleted after the decision.
-- Submitters do not see risk signals, the recommendation or the expert's comment. Reviewers cannot decide on their own claims.
+- Submitters do not see risk signals, the recommendation or the expert's comment. Whether the insurer knows a policy number is told to the expert only: the submitter reads `contract_not_confirmed` where the expert reads `policy_not_found`. Reviewers cannot decide on their own claims.
 - A decision is only recorded here. Nothing is paid or sent.
 
 The frontend has screens for this at `/claims`, in Azerbaijani: submit a claim, follow your own claims, and, for reviewers, check the findings and decide. The landing page links to them only when the module is on. Documents are pasted as text, because there is no file upload. `GET /auth/session` tells the frontend whether the account is a reviewer, and the backend checks that right again on every request.
@@ -324,11 +324,25 @@ The agents reach external systems only through [MCP](https://modelcontextprotoco
 
 | Tool | Arguments | Result |
 |---|---|---|
-| `get_policy` | `policy_number` | `{"policy_number": "...", "text": "..."}` |
+| `get_policy` | `policy_number` | `{"policy_number": "...", "text": "..."}`, or `{"policy_number": "...", "found": false}` for a number the insurer does not know |
 | `get_claim_documents` | `claim_reference` | `{"documents": [{"name": "...", "text": "..."}]}` |
 | `find_related_claims` | `policy_number` | `{"claims": [{"reference": "...", "event_date": "2026-05-12"}]}` |
 
-`tests/agents/demo_insurer/server.py` is a stand-in for such a server with invented data, which never holds data of a real customer. The tests beside it start it as a command and show what the agents make of each reply. Four of them are marked as known defects of the application and count as expected failures until the defects are fixed.
+`get_policy` may also state terms of the contract as fields of their own:
+
+| Field | Form | Use |
+|---|---|---|
+| `start`, `end` | a day written as `2026-12-31` | The period of the contract. It counts before a date read in the text. |
+| `deductible` | an amount of zero or more with at most two decimals | Counts before a deductible read in the text. |
+| `property_limit` | an amount above zero with at most two decimals | The most that is paid for damage to property. It is kept apart from the limit of the contract and never cuts an amount by itself: when a claim is higher, no amount is recommended and the expert applies it. |
+| `currency` | three letters | Required with an amount. |
+
+- Where the model reports another value for `start`, `end` or `deductible` than the record, coverage is left to the expert with the reason `contract_differs_from_record`. An exclusion that stands in the contract still denies the claim and carries that reason as well.
+- The period of the record alone never denies a claim. If it leaves the event out and the dates found in the text do not, the finding is `undetermined` with the reason `event_outside_recorded_period`, and the expert decides.
+- The reply `{"policy_number": "...", "found": false}`, with the number that was asked for and nothing else, is not a failure. The model is not asked and a copy of a contract that came with the claim is not used. The expert gets the recommendation to ask for information with the reason `policy_not_found`, and the high risk `contract_for_unknown_policy` if such a copy came with the claim. An MCP error is still a failed tool.
+- A reply in another form, such as a date written `31.12.2026` or an amount without a currency, is refused as a whole and counts as a failed tool. The log line `agent_tool_reply_refused` then names the analysis, the agent, the fields and the rules they broke, for example `end: date_not_iso` or `property_limit: greater_than`. It holds no value of the reply.
+
+`tests/agents/demo_insurer/server.py` is a stand-in for such a server with invented data, which never holds data of a real customer. The tests beside it start it as a command and show what the agents make of each reply. Two of them are marked as known defects of the application and count as expected failures until the defects are fixed.
 
 Each agent writes one `agent_step` log line with its status, time, tokens and counts, without any text of the claim.
 

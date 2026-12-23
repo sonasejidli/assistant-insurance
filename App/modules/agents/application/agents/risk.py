@@ -35,7 +35,8 @@ class RiskAgent:
         except Exception as exc:
             session.note(exc)
             found.append(Risk("contradictions_not_checked", "high", "rule"))
-        rules = rule_risks(state.facts, state.coverage, state.legal, related, early_claim_days=self.early_claim_days())
+        rules = rule_risks(state.facts, state.coverage, state.legal, related, early_claim_days=self.early_claim_days(),
+                           contract_submitted=bool(state.submission.policy_text))
         return RiskAssessment((*rules, *found))
 
     def _related(self, state: AnalysisState) -> tuple[RelatedClaim, ...]:

@@ -288,9 +288,6 @@ class AgentTests(unittest.TestCase):
         self.assertEqual([(call["tool"], call["arguments"], call.get("reply")) for call in self.unknown.tools.calls],
                          [("get_policy", {"policy_number": UNKNOWN_POLICY}, {"policy_number": UNKNOWN_POLICY, "found": False})])
 
-    @known_defect("PolicyRecord (App/modules/agents/application/outputs.py) requires a text, so the reply "
-                  '{"found": false} is refused as "unexpected_result" and the policy step fails with ToolFailed. '
-                  "The application has no outcome for a contract that the insurer does not know.")
     def test_an_unknown_policy_is_reported_as_not_found_and_not_as_a_broken_tool(self):
         """Expected by the question "AVT-9999999 polisim nə vaxt bitir?": the answer says that the policy was not found."""
         run = self.unknown
@@ -300,13 +297,13 @@ class AgentTests(unittest.TestCase):
                          ("undetermined", ("policy_not_found",), "none"))
         self.assertEqual(run.model.requests, [], "No contract was found, so there is nothing to ask a model about")
 
-    @known_defect("PolicyRecord keeps only policy_number and text, so the fields start, end, property_limit, "
-                  "deductible and currency of get_policy are dropped. The agent knows a date only when a model "
-                  "quotes it from the text, and the text of this contract states none.")
     def test_the_end_date_of_the_policy_reaches_the_policy_agent(self):
-        """Expected by the question "AVT-0000123 polisim nə vaxt bitir?": 2027-02-28."""
-        terms = self.known.finding.terms
-        self.assertEqual((terms.start, terms.end), (date(2026, 3, 1), date(2027, 2, 28)))
+        """Expected by the question "AVT-0000123 polisim nə vaxt bitir?": 2027-02-28. The text of the contract states
+        no date, so the period can only come from the fields of the record."""
+        coverage = self.known.finding
+        self.assertEqual((coverage.terms.start, coverage.terms.end), (date(2026, 3, 1), date(2027, 2, 28)))
+        self.assertEqual((coverage.terms.property_limit, coverage.terms.deductible, coverage.terms.currency), (Decimal(40000), None, "AZN"))
+        self.assertEqual((coverage.status, coverage.reasons, coverage.unsupported), ("covered", ("clause_grants_coverage",), ()))
 
     def test_a_contract_with_its_terms_in_the_text_only_is_read_from_the_text(self):
         """A server that knows the number and the text and nothing else. The stand-in for the model quotes the period."""
