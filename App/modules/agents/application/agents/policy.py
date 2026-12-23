@@ -73,8 +73,9 @@ def read_contract(output: PolicyOutput, text: str, facts: ClaimFacts, source: Co
     A term that the insurer's system states counts before the same term read in the text. Where the model reports
     another value for it, quoted or not, the two sources disagree: the reasons name the term and coverage is left
     to the expert. The same holds when one day of the period comes from the record and the other from the text and
-    the period would end before it starts. Only an exclusion that stands in the contract still denies such a claim,
-    or a period that leaves the event out by the days of the record and by the days found in the text alike.
+    the period would end before it starts, also where the text alone states such a period and the record repeats one
+    of its days. Only an exclusion that stands in the contract still denies such a claim, or a period that leaves
+    the event out by the days of the record and by the days found in the text alike.
 
     The period of the record alone never denies a claim. If only the record leaves the event out, the claim is
     denied when the contract denies it for another reason, and otherwise the expert decides.
@@ -118,11 +119,16 @@ def read_contract(output: PolicyOutput, text: str, facts: ClaimFacts, source: Co
 
     coverage = assess(terms)
     status, reasons = coverage.status, coverage.reasons
-    if "event_outside_policy_period" in reasons and not outside(facts.event_date, read.get("start"), read.get("end")):
+    left_out = "event_outside_policy_period" in reasons
+    if left_out and not outside(facts.event_date, read.get("start"), read.get("end")):
         # Only the record leaves the event out. What the contract says apart from that decides whether it is denied.
         apart = assess(replace(terms, start=read.get("start"), end=read.get("end")))
         status, reasons = (("not_covered", (*apart.reasons, "event_outside_recorded_period")) if apart.status == "not_covered"
                            else ("undetermined", ("event_outside_recorded_period",)))
+    elif left_out and inverted and not outside(facts.event_date, stated.get("start"), stated.get("end")):
+        # The two days make no period, and only the day of the text leaves the event out.
+        apart = assess(replace(terms, start=stated.get("start"), end=stated.get("end")))
+        status, reasons = ("not_covered", apart.reasons) if apart.status == "not_covered" else ("undetermined", ())
     elif disagree and status != "not_covered":
         status, reasons = "undetermined", ()
     if disagree:

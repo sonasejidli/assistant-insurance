@@ -50,7 +50,7 @@ class AgentTeam:
             self.log(analysis_id, step)
         finally:
             # Also when the run ends here to be repeated: the reply was refused in this attempt.
-            for tool, reply, *problems in session.refusals:
+            for tool, reply, *problems in ((*refusal, "", "")[:max(len(refusal), 2)] for refusal in session.refusals):
                 # Why the reply of a tool was refused: the fields and the rules they broke. No value of the reply is written.
                 log.warning("agent_tool_reply_refused %s", json.dumps(
                     {"analysis_id": analysis_id, "agent": name, "tool": tool, "reply": reply, "problems": problems}))

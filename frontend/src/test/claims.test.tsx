@@ -296,7 +296,7 @@ describe("my claims", () => {
           coverage: {
             ...DECIDED.coverage,
             reasons: ["contract_not_confirmed"],
-            terms: { ...DECIDED.coverage.terms, property_limit: "40000" },
+            terms: { ...DECIDED.coverage?.terms, property_limit: "40000" },
           },
         },
       },
@@ -444,6 +444,12 @@ describe("expert review", () => {
     expect(text.code("contract_not_confirmed")).toBe("Müqavilə hələ təsdiqlənməyib");
     expect(text.code("contract_not_confirmed")).not.toBe(text.code("policy_not_found"));
     expect(text.code("claim_exceeds_property_limit")).not.toBe(text.code("claim_exceeds_limit"));
+    // The limit for property is no verdict: the label hands the question to the expert.
+    expect(text.code("claim_exceeds_property_limit")).toContain("ekspert");
+    // Each differing term has words of its own.
+    expect(text.code("start_differs_from_record")).toContain("Başlanğıc");
+    expect(text.code("end_differs_from_record")).toContain("Bitmə");
+    expect(text.code("deductible_differs_from_record")).toContain("Azadolma");
   });
 
   it("accepts the recommendation only after it was chosen", async () => {

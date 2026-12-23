@@ -136,7 +136,8 @@ class PolicyRecord(BaseModel):
     text: str | None = Field(default=None, min_length=1)
     start: RecordedDate | None = None
     end: RecordedDate | None = None
-    property_limit: Annotated[Decimal, BeforeValidator(written_amount), Field(gt=0, max_digits=15, decimal_places=2)] | None = None
+    # The bounds stand before the function, as in Amount: after it, older pydantic versions drop the bound on whole digits.
+    property_limit: Annotated[Decimal, Field(gt=0, max_digits=15, decimal_places=2), BeforeValidator(written_amount)] | None = None
     deductible: Annotated[Amount, BeforeValidator(written_amount)] | None = None
     currency: Currency | None = None
 
