@@ -328,6 +328,8 @@ The agents reach external systems only through [MCP](https://modelcontextprotoco
 | `get_claim_documents` | `claim_reference` | `{"documents": [{"name": "...", "text": "..."}]}` |
 | `find_related_claims` | `policy_number` | `{"claims": [{"reference": "...", "event_date": "2026-05-12"}]}` |
 
+`tests/agents/demo_insurer/server.py` is a stand-in for such a server with invented data, which never holds data of a real customer. The tests beside it start it as a command and show what the agents make of each reply. Four of them are marked as known defects of the application and count as expected failures until the defects are fixed.
+
 Each agent writes one `agent_step` log line with its status, time, tokens and counts, without any text of the claim.
 
 #### Events, queues and workers

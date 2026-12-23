@@ -1,0 +1,373 @@
+"""A stand-in insurer server over MCP, and what the claim agents make of its replies.
+
+The server (server.py in this folder) holds invented data and is started as a command, as the application would start
+it. Every tool is called through an MCP client over stdio and never as a Python function. No model is called: a
+stand-in gives the reply that a model would give, and the agents run through the real MCP gateway of the application.
+
+What is NOT checked here:
+- Conformance of the server (npx @modelcontextprotocol/conformance server --url ...). That needs the address of an
+  HTTP server, and this one speaks over stdio only. scripts/mcp_conformance.py checks the client side instead.
+- Questions such as "when does my policy end?". No agent answers questions with these tools: the question service
+  searches law texts and has no MCP tools, and the claim agents take a submitted claim.
+
+A check marked known_defect fails today because of a defect in the application that is not fixed yet. It is kept so
+that the defect is not forgotten, and it is counted as an expected failure. When the defect is fixed the run reports
+an unexpected success and fails, which is the moment to remove the mark.
+"""
+
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal
+import importlib.util
+import json
+import logging
+from pathlib import Path
+import sys
+import unittest
+
+import anyio
+from mcp import Client, StdioServerParameters
+
+from App.modules.agents.domain.claim import ClaimFacts, Submission
+from App.modules.agents.domain.state import AnalysisState
+from App.modules.agents.infrastructure.mcp.gateway import McpToolGateway
+from App.modules.agents.infrastructure.mcp.servers import Servers
+from tests.agents.support import FakeModel, make_team, replies
+
+
+SERVER = Path(__file__).with_name("server.py")
+POLICY, TEXT_ONLY_POLICY, UNKNOWN_POLICY = "AVT-0000123", "AVT-0000456", "AVT-9999999"
+CLAIM, UNKNOWN_CLAIM = "UYDURMA-0001", "UYDURMA-9999999"
+# What the tools have to answer for the two numbers above. The server keeps the same records in its own tables;
+# a test compares the two, so that neither can change alone.
+CONTRACT = {
+    "policy_number": POLICY, "insurance_type": "compulsory motor third-party liability",
+    "start": "2026-03-01", "end": "2027-02-28", "property_limit": "40000", "currency": "AZN", "deductible": None,
+    "text": "İcbari sığorta şəhadətnaməsi № AVT-0000123. Üçüncü şəxslərin əmlakına dəyən zərər üzrə sığorta məbləği: 40 000 AZN.",
+}
+# A contract of which the server knows the number and the text only. Its terms stand in the text.
+TEXT_ONLY = {
+    "policy_number": TEXT_ONLY_POLICY,
+    "text": "İcbari sığorta şəhadətnaməsi № AVT-0000456. Müqavilə 01.03.2026 tarixindən 28.02.2027 tarixinədək qüvvədədir. "
+            "Üçüncü şəxslərin əmlakına dəyən zərər üzrə sığorta məbləği: 40 000 AZN.",
+}
+DOCUMENTS = [{"name": "Yol polisinin protokolu", "text": "12.11.2026-cı il tarixli protokol. Xəsarət alan yoxdur."},
+             {"name": "Təmir smetası", "text": "Cəmi: 2 400 AZN."}]
+RELATED = [{"reference": "UYDURMA-0001", "event_date": "2026-06-03", "amount": "650", "currency": "AZN", "status": "paid"}]
+SECONDS = 30  # a server that does not answer is a failure, not a wait
+
+source = None  # the file of the server as a module: its tables, read without starting it
+
+
+def setUpModule():
+    """The server of the MCP library changes the logging of the whole process, also when its file is only read."""
+    global source
+    root = logging.getLogger()
+    unittest.addModuleCleanup(setattr, root, "handlers", root.handlers[:])
+    unittest.addModuleCleanup(root.setLevel, root.level)
+    spec = importlib.util.spec_from_file_location("demo_insurer_server", SERVER)
+    source = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(source)
+
+
+def known_defect(reason: str):
+    """Mark a check that fails because of a defect in the application. The reason says which defect and where."""
+    def mark(test):
+        test.__doc__ = f"{(test.__doc__ or '').strip()}\n\nKNOWN DEFECT: {reason}"
+        return unittest.expectedFailure(test)
+    return mark
+
+
+def decoded(result) -> dict:
+    """A reply of a tool, read the way the gateway of the application reads it."""
+    if isinstance(result.structured_content, dict):
+        data = result.structured_content
+    else:
+        text = "".join(getattr(block, "text", "") for block in result.content)
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = {"text_reply": text}
+    return {"is_error": bool(result.is_error), "data": data}
+
+
+def session(*calls):
+    """One MCP connection to the server over stdio. Returns the reply to every call, in order."""
+    async def run():
+        answers = []
+        async with Client(StdioServerParameters(command=sys.executable, args=[str(SERVER)])) as client:
+            for tool, arguments in calls:
+                try:
+                    with anyio.fail_after(SECONDS):
+                        answers.append(decoded(await client.call_tool(tool, arguments)))
+                except Exception as exc:  # the protocol refused the call, the server ended or did not answer in time
+                    answers.append({"is_error": True, "data": {}, "refused": f"{type(exc).__name__}: {exc}"})
+        return answers
+    return anyio.run(run)
+
+
+class CorrectDataTests(unittest.TestCase):
+    """Every field of the three replies against the records of the server."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.policy, cls.text_only, cls.documents, cls.related = session(
+            ("get_policy", {"policy_number": POLICY}), ("get_policy", {"policy_number": TEXT_ONLY_POLICY}),
+            ("get_claim_documents", {"claim_reference": CLAIM}), ("find_related_claims", {"policy_number": POLICY}))
+
+    def test_the_expected_records_are_the_records_of_the_server(self):
+        self.assertEqual(source.POLICIES, {POLICY: CONTRACT, TEXT_ONLY_POLICY: TEXT_ONLY})
+        self.assertEqual(source.DOCUMENTS, {CLAIM: DOCUMENTS})
+        self.assertEqual(source.CLAIMS, {POLICY: RELATED})
+
+    def test_every_tool_answers_without_an_error(self):
+        for tool, reply in (("get_policy", self.policy), ("get_policy", self.text_only),
+                            ("get_claim_documents", self.documents), ("find_related_claims", self.related)):
+            with self.subTest(tool=tool):
+                self.assertIs(reply["is_error"], False, reply)
+
+    def test_get_policy_equals_the_record_field_by_field(self):
+        data = self.policy["data"]
+        self.assertEqual(set(data), set(CONTRACT))
+        for field, expected in CONTRACT.items():
+            with self.subTest(field=field):
+                self.assertEqual(data[field], expected)
+        self.assertEqual(data["end"], "2027-02-28")
+        self.assertEqual(self.text_only["data"], TEXT_ONLY)
+
+    def test_get_claim_documents_equals_the_records_field_by_field(self):
+        data = self.documents["data"]
+        self.assertEqual(set(data), {"claim_reference", "documents"})
+        self.assertEqual(data["claim_reference"], CLAIM)
+        self.assertEqual(len(data["documents"]), len(DOCUMENTS))
+        for index, document in enumerate(DOCUMENTS):
+            self.assertEqual(set(data["documents"][index]), set(document))
+            for field, expected in document.items():
+                with self.subTest(document=index, field=field):
+                    self.assertEqual(data["documents"][index][field], expected)
+
+    def test_find_related_claims_equals_the_records_field_by_field(self):
+        data = self.related["data"]
+        self.assertEqual(set(data), {"policy_number", "claims"})
+        self.assertEqual(data["policy_number"], POLICY)
+        self.assertEqual(len(data["claims"]), len(RELATED))
+        for index, claim in enumerate(RELATED):
+            self.assertEqual(set(data["claims"][index]), set(claim))
+            for field, expected in claim.items():
+                with self.subTest(claim=index, field=field):
+                    self.assertEqual(data["claims"][index][field], expected)
+
+
+WRONG = [(tool, argument, kind, value)
+         for tool, argument, missing in (("get_policy", "policy_number", UNKNOWN_POLICY),
+                                         ("get_claim_documents", "claim_reference", UNKNOWN_CLAIM),
+                                         ("find_related_claims", "policy_number", UNKNOWN_POLICY))
+         for kind, value in (("does not exist", missing), ("wrong format", "abc"), ("empty", ""))]
+
+
+def beyond_nothing(argument: str, value: str, data: dict) -> dict:
+    """What a reply to a wrong value holds besides the value that was sent, "found": false and an empty list."""
+    nothing = {argument: value, "found": False, "documents": [], "claims": []}
+    return {name: content for name, content in data.items() if name not in nothing or content != nothing[name]}
+
+
+class WrongValueTests(unittest.TestCase):
+    """A number that does not exist, a wrong format and an empty value, for every tool."""
+
+    @classmethod
+    def setUpClass(cls):
+        """For every wrong value: the reply to it, and the reply to a correct call sent afterwards on the same connection."""
+        cls.replies = {(tool, kind): session((tool, {argument: value}), ("get_policy", {"policy_number": POLICY}))
+                       for tool, argument, kind, value in WRONG}
+
+    def test_no_invented_data_comes_back_for_a_wrong_value(self):
+        """Passes for an error and for a reply that holds nothing. Read it together with the next test: a server that
+        ended on the wrong value returns no data either."""
+        for tool, argument, kind, value in WRONG:
+            with self.subTest(tool=tool, value=kind):
+                reply = self.replies[tool, kind][0]
+                self.assertTrue(reply["is_error"] or not beyond_nothing(argument, value, reply["data"]),
+                                f"{tool} answered a value that {kind} with: {json.dumps(reply['data'], ensure_ascii=False)}")
+
+    def test_the_server_keeps_working_after_a_wrong_value(self):
+        for tool, _, kind, _ in WRONG:
+            with self.subTest(tool=tool, value=kind):
+                after = self.replies[tool, kind][1]
+                self.assertIs(after["is_error"], False, after)
+                self.assertEqual(after["data"], CONTRACT)
+
+
+class TransportTests(unittest.TestCase):
+    def test_the_server_is_started_as_a_command_and_speaks_over_stdio(self):
+        text = SERVER.read_text(encoding="utf-8")
+        self.assertIn('server.run("stdio")', text)
+        self.assertNotIn("streamable", text)
+        self.assertNotIn("http", text.replace("https://", ""))
+
+
+class Recorded:
+    """The MCP gateway of the application with the stand-in server, and a record of every call."""
+
+    def __init__(self):
+        servers = Servers.model_validate({"servers": {"demo-insurer": {
+            "command": sys.executable, "args": [str(SERVER)], "timeout_seconds": 60,
+            "tools": {"policy": ["get_policy"], "claims": ["get_claim_documents"], "risk": ["find_related_claims"]}}}})
+        self.gateway, self.calls = McpToolGateway(servers=lambda: servers), []
+
+    def call(self, agent, tool, arguments):
+        entry = {"agent": agent, "tool": tool, "arguments": arguments}
+        self.calls.append(entry)
+        try:
+            entry["reply"] = self.gateway.call(agent, tool, arguments)
+        except Exception as exc:
+            entry["raised"] = f"{type(exc).__name__}: {exc}"
+            raise
+        return entry["reply"]
+
+
+CLAUSE = "Üçüncü şəxslərin əmlakına dəyən zərər"
+# What a model that reads the contract of the server carefully reports: the clause and the limit. The text states
+# no dates and no deductible.
+READING = {"opinion": "covered", "insurance": None, "clause": CLAUSE, "start": None, "end": None, "exclusions": [],
+           "limit": {"value": "40000", "currency": "AZN", "quote": "sığorta məbləği: 40 000 AZN"}}
+FACTS = ClaimFacts(summary="Yol qəzası", event_date=date(2026, 11, 12))
+
+
+class Run:
+    """One agent of the team run once against the stand-in server, with a stand-in for the model."""
+
+    def __init__(self, agent, claim, facts=FACTS, **answers):
+        self.tools, self.model = Recorded(), FakeModel(replies(**answers))
+        state = AnalysisState(claim, None if agent == "claims" else facts)
+        self.finding, self.step = make_team(self.model, tools=self.tools).run(agent, "a1", state)
+        self.calls = [(call["tool"], call["arguments"]) for call in self.tools.calls]
+
+    def given(self, name):
+        """What the model was given for this kind of reply, as the JSON text it received."""
+        return [json.loads(content) for kind, content in self.model.requests if kind == name]
+
+
+# The period as the text of the second contract states it, with the words that state it.
+PERIOD = {"start": {"value": "2026-03-01", "quote": "01.03.2026 tarixindən"}, "end": {"value": "2027-02-28", "quote": "28.02.2027 tarixinədək"}}
+
+
+def policy_run(number=POLICY, **changes):
+    return Run("policy", Submission("Yol qəzası.", policy_number=number), PolicyOutput={**READING, **changes})
+
+
+class AgentTests(unittest.TestCase):
+    """The claim agents call the tools with fields of a submitted claim. No model chooses a tool.
+
+    Every agent runs in setUpClass, so a server that does not start is an error there and not an expected failure.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.known = policy_run()
+        cls.unknown = policy_run(UNKNOWN_POLICY)
+        cls.unnumbered = Run("policy", Submission("Yol qəzası."), PolicyOutput=READING)
+        cls.claims = Run("claims", Submission("Yol qəzası.", claim_reference=CLAIM),
+                         ClaimsOutput={"event_type": None, "event_date": None, "notification_date": None, "claimed_amount": None})
+        cls.risk = Run("risk", Submission("Yol qəzası.", policy_number=POLICY, claim_reference="UYDURMA-NEW"),
+                       facts=replace(FACTS, event_date=date(2026, 6, 3)))
+        cls.deductible_not_in_text = policy_run(deductible={"value": "500", "currency": "AZN", "quote": "Azadolma məbləği: 500 AZN"})
+        cls.limit_as_deductible = policy_run(deductible={"value": "40000", "currency": "AZN", "quote": "sığorta məbləği: 40 000 AZN"})
+        cls.text_only = policy_run(TEXT_ONLY_POLICY, **PERIOD)
+        cls.date_without_quote = policy_run(TEXT_ONLY_POLICY, **{**PERIOD, "end": {"value": "2031-01-01", "quote": "İcbari sığorta şəhadətnaməsi"}})
+
+    def test_policy_agent_asks_get_policy_for_the_number_of_the_claim(self):
+        run = self.known
+        self.assertEqual(run.calls, [("get_policy", {"policy_number": POLICY})])
+        self.assertEqual((run.step.status, run.step.error), ("completed", None))
+        self.assertEqual(run.finding.contract, "insurer_system")
+        self.assertEqual([given["contract"] for given in run.given("PolicyOutput")], [CONTRACT["text"]])
+        self.assertEqual((run.finding.terms.limit, run.finding.terms.currency), (Decimal(40000), "AZN"))
+
+    def test_policy_agent_asks_also_for_a_number_the_insurer_does_not_know(self):
+        """The server answers that it has no such contract. What the agent makes of that is the next check."""
+        self.assertEqual([(call["tool"], call["arguments"], call.get("reply")) for call in self.unknown.tools.calls],
+                         [("get_policy", {"policy_number": UNKNOWN_POLICY}, {"policy_number": UNKNOWN_POLICY, "found": False})])
+
+    @known_defect("PolicyRecord (App/modules/agents/application/outputs.py) requires a text, so the reply "
+                  '{"found": false} is refused as "unexpected_result" and the policy step fails with ToolFailed. '
+                  "The application has no outcome for a contract that the insurer does not know.")
+    def test_an_unknown_policy_is_reported_as_not_found_and_not_as_a_broken_tool(self):
+        """Expected by the question "AVT-9999999 polisim nə vaxt bitir?": the answer says that the policy was not found."""
+        run = self.unknown
+        self.assertEqual((run.step.status, run.step.error), ("completed", None),
+                         "The policy agent failed instead of treating the policy as not found")
+        self.assertEqual((run.finding.status, run.finding.reasons, run.finding.contract),
+                         ("undetermined", ("policy_not_found",), "none"))
+        self.assertEqual(run.model.requests, [], "No contract was found, so there is nothing to ask a model about")
+
+    @known_defect("PolicyRecord keeps only policy_number and text, so the fields start, end, property_limit, "
+                  "deductible and currency of get_policy are dropped. The agent knows a date only when a model "
+                  "quotes it from the text, and the text of this contract states none.")
+    def test_the_end_date_of_the_policy_reaches_the_policy_agent(self):
+        """Expected by the question "AVT-0000123 polisim nə vaxt bitir?": 2027-02-28."""
+        terms = self.known.finding.terms
+        self.assertEqual((terms.start, terms.end), (date(2026, 3, 1), date(2027, 2, 28)))
+
+    def test_a_contract_with_its_terms_in_the_text_only_is_read_from_the_text(self):
+        """A server that knows the number and the text and nothing else. The stand-in for the model quotes the period."""
+        run = self.text_only
+        self.assertEqual(run.calls, [("get_policy", {"policy_number": TEXT_ONLY_POLICY})])
+        coverage = run.finding
+        self.assertEqual((coverage.status, coverage.reasons, coverage.contract, coverage.unsupported),
+                         ("covered", ("clause_grants_coverage",), "insurer_system", ()))
+        self.assertEqual((coverage.terms.start, coverage.terms.end, coverage.terms.limit, coverage.terms.currency),
+                         (date(2026, 3, 1), date(2027, 2, 28), Decimal(40000), "AZN"))
+
+    def test_without_a_policy_number_no_tool_is_called_and_no_contract_is_assumed(self):
+        """Expected by the question "Polisim nə vaxt bitir?": without a number nothing is looked up."""
+        run = self.unnumbered
+        self.assertEqual((run.calls, run.model.requests), ([], []))
+        self.assertEqual((run.finding.status, run.finding.reasons, run.finding.contract), ("undetermined", ("no_contract",), "none"))
+
+    def test_claims_agent_gets_the_documents_of_the_claim(self):
+        run = self.claims
+        self.assertEqual(run.calls, [("get_claim_documents", {"claim_reference": CLAIM})])
+        self.assertEqual((run.step.status, run.step.error), ("completed", None))
+        self.assertEqual([{"name": item.name, "text": item.text} for item in run.finding.retrieved_documents], DOCUMENTS)
+        self.assertEqual([given["documents"] for given in run.given("ClaimsOutput")], [DOCUMENTS])
+
+    def test_risk_agent_gets_the_earlier_claims_of_the_policy(self):
+        """The earlier claim of the server happened on the day of this claim, which the rules point out by its reference."""
+        run = self.risk
+        self.assertEqual(run.calls, [("find_related_claims", {"policy_number": POLICY})])
+        self.assertEqual((run.step.status, run.step.error), ("completed", None))
+        kinds = {risk.kind: risk.evidence for risk in run.finding.risks}
+        self.assertNotIn("related_claims_not_checked", kinds, "The risk agent could not read the reply of find_related_claims")
+        self.assertEqual(kinds.get("other_claim_for_same_date"), ("UYDURMA-0001",))
+
+    def test_a_deductible_whose_quote_is_not_in_the_contract_is_dropped(self):
+        """Question "AVT-0000123 üzrə azadolma məbləğim nə qədərdir?": the contract of the server states no deductible."""
+        coverage = self.deductible_not_in_text.finding
+        self.assertIsNone(CONTRACT["deductible"])
+        self.assertIsNone(coverage.terms.deductible)
+        self.assertIn("deductible", coverage.unsupported)
+        self.assertEqual(coverage.status, "undetermined")
+
+    @known_defect("read_contract (App/modules/agents/application/agents/policy.py) accepts an amount when its quote "
+                  "stands in the text and holds that number, whatever the quoted words are about. The sentence about "
+                  "the limit is taken as proof of a deductible.")
+    def test_the_limit_of_the_contract_is_not_taken_for_a_deductible(self):
+        """The same question: no deductible may come out of a contract that states none, also when the model quotes
+        the sentence about the limit for it."""
+        coverage = self.limit_as_deductible.finding
+        self.assertIsNotNone(coverage, self.limit_as_deductible.step)
+        self.assertIsNone(coverage.terms.deductible, f"The agent kept a deductible of {coverage.terms.deductible} for a contract that states none")
+
+    @known_defect("read_contract looks up the quote of a date in the text and never compares the date with the "
+                  "quoted words, so any date is kept with any quote that stands in the contract.")
+    def test_an_end_date_that_its_quote_does_not_state_is_dropped(self):
+        """Question "polisim nə vaxt bitir?" for the contract whose period stands in its text only: the text says
+        28.02.2027, the model reports 2031-01-01 and quotes words that state no date at all."""
+        coverage = self.date_without_quote.finding
+        self.assertIsNotNone(coverage, self.date_without_quote.step)
+        self.assertIsNone(coverage.terms.end, f"The agent kept the end date {coverage.terms.end}, which the quoted words do not state")
+        self.assertIn("end", coverage.unsupported)
+
+
+if __name__ == "__main__":
+    unittest.main()
