@@ -279,12 +279,20 @@ class PolicyAgentTests(AgentCase):
              ("not_covered", (period,))),
             ("the text alone makes no period and the record repeats its start", date(2026, 5, 12), {"text": impossible, "start": "2026-06-01"},
              {**from_june, **to_march}, ("not_covered", (period, differs))),
+            # The plain case beside all of these: one source, a real period, the event before it.
+            ("the text states a real period and the record states no day", date(2026, 5, 12),
+             {"text": "Insurance contract. Valid from 01.06.2026 to 31.12.2026. " + self.BARE},
+             {**from_june, "end": {"value": "2026-12-31", "quote": "to 31.12.2026"}}, ("not_covered", (period,))),
             ("a period of one day put together from both", date(2026, 5, 12),
              {"text": "Insurance contract. Valid to 12.05.2026. " + self.BARE, "start": "2026-05-12"},
              {"end": {"value": "2026-05-12", "quote": "Valid to 12.05.2026"}, "opinion": "covered"}, ("covered", ("clause_grants_coverage",))),
         ):
             with self.subTest(name):
                 self.assertEqual(self.on(day, record, **changes), expected)
+        # And without the insurer's system: the contract that came with the claim ended before the event.
+        late = AnalysisState(CLAIM, replace(self.facts(), event_date=date(2027, 6, 1)))
+        submitted = self.run_agent("policy", late)[0]
+        self.assertEqual((submitted.status, submitted.reasons, submitted.contract), ("not_covered", (period,), "submitted"))
 
     def test_a_term_that_the_model_reports_differently_from_the_record_is_left_to_the_expert(self):
         """The record counts, and the claim is neither approved nor denied on a term the two sources disagree on.
