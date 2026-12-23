@@ -309,7 +309,7 @@ Email addresses are not verified, so make sure the account belongs to that perso
 | `AGENT_EARLY_CLAIM_DAYS` | 30 | Days after the start of the contract in which an event is marked as a risk. **An assumption that the business has to confirm** |
 | `MCP_SERVERS_FILE` | none | JSON file with the MCP servers |
 
-The agents reach external systems only through [MCP](https://modelcontextprotocol.io) servers. No server is included. Without one, the agents use the submitted texts and mark the contract as not verified. List servers like this:
+The agents reach external systems only through [MCP](https://modelcontextprotocol.io) servers. No server is included in the application. Without one, the agents use the submitted texts and mark the contract as not verified. List servers like this:
 
 ```json
 {"servers": {"insurer": {
@@ -342,7 +342,7 @@ The agents reach external systems only through [MCP](https://modelcontextprotoco
 - The reply `{"policy_number": "...", "found": false}`, with the number that was asked for and nothing else, is not a failure. The model is not asked and a copy of a contract that came with the claim is not used. The expert gets the recommendation to ask for information with the reason `policy_not_found`, and the high risk `contract_for_unknown_policy` if such a copy came with the claim. An MCP error is still a failed tool.
 - A reply in another form, such as a date written `31.12.2026` or an amount without a currency, is refused as a whole and counts as a failed tool. The log line `agent_tool_reply_refused` then names the analysis, the agent, the fields and the rules they broke, for example `end: date_not_iso` or `property_limit: greater_than`. It holds no value of the reply.
 
-`tests/agents/demo_insurer/server.py` is a stand-in for such a server with invented data, which never holds data of a real customer. The tests beside it start it as a command and show what the agents make of each reply. Two of them are marked as known defects of the application and count as expected failures until the defects are fixed.
+`tests/agents/demo_insurer/server.py` is a stand-in for such a server with invented data, which never holds data of a real customer. The tests beside it start it as a command, check its replies to correct and to wrong values, and show what the agents make of a known contract, an unknown contract, the documents of a claim and the earlier claims of a policy. Two of them are marked as known defects of the application and count as expected failures until the defects are fixed.
 
 Each agent writes one `agent_step` log line with its status, time, tokens and counts, without any text of the claim.
 

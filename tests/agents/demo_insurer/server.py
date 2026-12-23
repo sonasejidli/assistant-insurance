@@ -22,6 +22,13 @@ POLICIES = {
         "text": "İcbari sığorta şəhadətnaməsi № AVT-0000456. Müqavilə 01.03.2026 tarixindən 28.02.2027 tarixinədək qüvvədədir. "
                 "Üçüncü şəxslərin əmlakına dəyən zərər üzrə sığorta məbləği: 40 000 AZN.",
     },
+    # The same kind of reply with another period, another limit and a deductible, all of them in the text.
+    "AVT-0000789": {
+        "policy_number": "AVT-0000789",
+        "text": "Könüllü mülki məsuliyyət sığortası müqaviləsi № AVT-0000789. Müqavilə 15.05.2026 tarixindən 14.05.2027 "
+                "tarixinədək qüvvədədir. Üçüncü şəxslərin əmlakına dəyən zərər üzrə sığorta məbləği: 25 000 AZN. "
+                "Şərtsiz azadolma məbləği: 500 AZN.",
+    },
 }
 
 # The documents filed for a claim, by the reference of the claim.
