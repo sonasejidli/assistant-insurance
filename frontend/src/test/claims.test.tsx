@@ -289,7 +289,17 @@ describe("my claims", () => {
     backend({
       "GET /auth/session": { body: CLAIMANT },
       "GET /claims/analyses?limit=100": { body: { analyses: [DECIDED] } },
-      [`GET /claims/analyses/${ID}`]: { body: { ...DECIDED, ...hidden } },
+      [`GET /claims/analyses/${ID}`]: {
+        body: {
+          ...DECIDED,
+          ...hidden,
+          coverage: {
+            ...DECIDED.coverage,
+            reasons: ["contract_not_confirmed"],
+            terms: { ...DECIDED.coverage.terms, property_limit: "40000" },
+          },
+        },
+      },
     });
     open("/claims");
     expect(await screen.findByRole("heading", { name: text.list.title })).toBeInTheDocument();
@@ -300,6 +310,15 @@ describe("my claims", () => {
     for (const name of [text.review.title, text.details.risks, text.details.law])
       expect(screen.queryByRole("heading", { name })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: text.review.submit })).not.toBeInTheDocument();
+    // The reply holds the coverage finding with the terms of the insurer's record. The claimant's page shows none of it.
+    for (const kept of [
+      "contract_not_confirmed",
+      text.code("contract_not_confirmed"),
+      text.code("property_limit"),
+      "40000",
+      "40 000",
+    ])
+      expect(document.body.textContent).not.toContain(kept);
   });
 
   it("refreshes while the agents work and then stops", async () => {
@@ -356,6 +375,9 @@ describe("expert review", () => {
 
   it("shows every finding with its evidence, the gravest risk first", async () => {
     await review();
+    // An analysis made before the limit for damage to property existed has no such row, and no empty amount.
+    expect(screen.queryByText(text.code("property_limit"))).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("NaN");
     for (const shown of [
       "Dayanmış avtomobil zədələnib.",
       "12.05.2026",
@@ -418,6 +440,10 @@ describe("expert review", () => {
       "property_limit",
     ])
       expect(text.code(code)).not.toBe(code);
+    // What the claimant reads says nothing of the insurer's system, and the two limits are told apart.
+    expect(text.code("contract_not_confirmed")).toBe("Müqavilə hələ təsdiqlənməyib");
+    expect(text.code("contract_not_confirmed")).not.toBe(text.code("policy_not_found"));
+    expect(text.code("claim_exceeds_property_limit")).not.toBe(text.code("claim_exceeds_limit"));
   });
 
   it("accepts the recommendation only after it was chosen", async () => {
