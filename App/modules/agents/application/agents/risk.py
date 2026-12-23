@@ -46,7 +46,7 @@ class RiskAgent:
         result = self.tools.call("risk", "find_related_claims", {"policy_number": claim.policy_number})
         if result is None:
             return ()
-        return tuple(item for item in tool_result(RelatedClaims, result).claims if item.reference != claim.claim_reference)
+        return tuple(item for item in tool_result("find_related_claims", RelatedClaims, result).claims if item.reference != claim.claim_reference)
 
     @staticmethod
     def _contradictions(state: AnalysisState, session: Session) -> list[Risk]:

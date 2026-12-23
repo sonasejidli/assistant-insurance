@@ -51,6 +51,9 @@ const codes: Record<string, string> = {
   policy_not_found: "Bu nömrə ilə müqavilə sığortaçının sistemində tapılmadı",
   contract_not_confirmed: "Müqavilə hələ təsdiqlənməyib",
   contract_differs_from_record: "Müqavilənin mətni sığortaçının sistemindəki şərtlərdən fərqlənir",
+  start_differs_from_record: "Başlanğıc tarixi mətndə və sığortaçının sistemində fərqlidir",
+  end_differs_from_record: "Bitmə tarixi mətndə və sığortaçının sistemində fərqlidir",
+  deductible_differs_from_record: "Azadolma məbləği mətndə və sığortaçının sistemində fərqlidir",
   event_outside_recorded_period:
     "Hadisə sığortaçının sistemindəki müddətdən kənardadır, müqavilənin mətni isə bunu təsdiqləmir",
   submitted: "İddiaçının təqdim etdiyi mətn",
@@ -75,7 +78,8 @@ const codes: Record<string, string> = {
   analysis_incomplete: "Təhlil tamamlanmayıb",
   currency_unclear: "Valyuta aydın deyil",
   amount_reduced_to_limit: "Məbləğ sığorta məbləğinin həddinə endirilib",
-  claim_exceeds_property_limit: "Tələb əmlaka dəyən zərər üzrə sığorta məbləğindən çoxdur",
+  claim_exceeds_property_limit:
+    "Tələb əmlaka dəyən zərər üzrə sığorta məbləğindən çoxdur. Tələbin hansı hissəsinin əmlak zərəri olduğunu ekspert yoxlamalıdır",
   deductible_not_subtracted: "Azadolma məbləği çıxılmayıb, onu ekspert nəzərə almalıdır",
   // Law
   source_not_in_force: "İstinad edilən qanun qüvvədə deyil",

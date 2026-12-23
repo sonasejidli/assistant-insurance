@@ -1,5 +1,6 @@
 """The claim analysis routes with storage in memory."""
 
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -162,8 +163,12 @@ class AnalysisRouteTests(RouteCase):
 
     def test_only_the_expert_is_told_that_the_insurer_does_not_know_the_policy_number(self):
         """The claim names a number and encloses a contract. The insurer has no contract with that number."""
-        self.start_application(tools=FakeTools(get_policy={"policy_number": "P-7", "found": False}, find_related_claims={"claims": []}))
+        model = FakeModel()
+        self.start_application(model, FakeTools(get_policy={"policy_number": "P-7", "found": False}, find_related_claims={"claims": []}))
         analysis = self.submit(policy_number="P-7")
+        # The submitter reads what the model writes about the law, so no model may be given the exact reason.
+        self.assertEqual(model.names, ["ClaimsOutput", "QuestionsOutput", "LegalOutput", "RisksOutput"])
+        self.assertNotIn("policy_not_found", json.dumps(model.requests))
         expert = self.get(analysis).json()
         self.assertEqual((expert["coverage"]["status"], expert["coverage"]["reasons"], expert["coverage"]["contract"]),
                          ("undetermined", ["policy_not_found"], "none"))
@@ -172,6 +177,7 @@ class AnalysisRouteTests(RouteCase):
         self.assertEqual([step["status"] for step in expert["steps"]], ["completed"] * 4)
         owner = self.get(analysis, "owner")
         self.assertEqual(owner.json()["coverage"], {**expert["coverage"], "reasons": ["contract_not_confirmed"]})
+        # The list and the refused decision hold no reasons today. They are here in case that changes.
         for response in (owner, self.client.get("/claims/analyses", headers={"X-User": "owner"}),
                          self.decide(analysis, "owner", action="approve")):
             self.assertNotIn("policy_not_found", response.text)

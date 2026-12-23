@@ -75,6 +75,9 @@ class CoverageTests(unittest.TestCase):
         self.assertIs(outside(date(2027, 1, 1), start, None), False)
         self.assertIs(outside(date(2025, 1, 1), None, end), False)
         self.assertIs(outside(date(2025, 1, 1), None, None), False)
+        # One known day is enough to put an event outside.
+        self.assertIs(outside(date(2025, 12, 31), start, None), True)
+        self.assertIs(outside(date(2027, 1, 1), None, end), True)
 
     def test_exclusions_and_refusals(self):
         self.assertEqual(self.assess(exclusions=(Exclusion("racing", ""),)), ("not_covered", ("exclusion_applies",)))
@@ -146,12 +149,23 @@ class RiskTests(unittest.TestCase):
     def test_the_period_of_the_record_is_shown_with_its_days_and_is_a_high_risk(self):
         coverage = replace(COVERED, status="undetermined", reasons=("event_outside_recorded_period", "contract_differs_from_record"),
                            terms=replace(TERMS, start=date(2026, 6, 1)))
-        risk, = (risk for risk in rule_risks(FACTS, coverage, LEGAL, early_claim_days=30) if risk.kind == "event_outside_recorded_period")
-        self.assertEqual((risk.severity, risk.origin, risk.evidence), ("high", "rule", ("2026-05-12", "2026-06-01", "2026-12-31")))
+        def period_risks(facts, *reasons):
+            return [(risk.kind, risk.severity, risk.origin, risk.evidence)
+                    for risk in rule_risks(facts, replace(coverage, reasons=reasons), LEGAL, early_claim_days=30) if "period" in risk.kind]
+
+        shown = ("high", "rule", ("2026-05-12", "2026-06-01", "2026-12-31"))
+        self.assertEqual(period_risks(FACTS, *coverage.reasons), [("event_outside_recorded_period", *shown)])
+        # A claim that is denied for another reason carries the day of the record as well, and the expert is shown it.
+        self.assertEqual(period_risks(FACTS, "exclusion_applies", "event_outside_recorded_period"), [("event_outside_recorded_period", *shown)])
+        # No reading of a coverage gives both reasons. If one ever does, the same one is named in every process.
+        self.assertEqual(period_risks(FACTS, "event_outside_recorded_period", "event_outside_policy_period"), [("event_outside_policy_period", *shown)])
+        self.assertEqual(period_risks(None, "event_outside_recorded_period"), [])
 
     def test_the_limit_for_property_is_compared_in_its_own_currency_only(self):
         limited = replace(COVERED, terms=replace(TERMS, property_limit=Decimal(1200)))
         self.assertIn("claim_exceeds_property_limit", self.kinds(coverage=limited))
+        self.assertEqual([(risk.severity, risk.origin, risk.evidence) for risk in rule_risks(FACTS, limited, LEGAL, early_claim_days=30)
+                          if risk.kind == "claim_exceeds_property_limit"], [("medium", "rule", ("1200.50", "1200"))])
         self.assertNotIn("claim_exceeds_property_limit", self.kinds(replace(FACTS, claimed_amount=Decimal(1200)), limited))
         self.assertNotIn("claim_exceeds_property_limit", self.kinds(replace(FACTS, currency="USD"), limited))
         self.assertNotIn("claim_exceeds_limit", self.kinds(coverage=limited))
@@ -220,6 +234,7 @@ class RecommendationTests(unittest.TestCase):
         self.assertEqual((both.outcome, both.amount, both.reasons), ("approve", Decimal(5000), ("clause_grants_coverage", "amount_reduced_to_limit")))
         over_both = self.recommend(replace(FACTS, claimed_amount=Decimal(9000)), replace(COVERED, terms=replace(TERMS, property_limit=Decimal(8000))))
         self.assertEqual((over_both.outcome, over_both.amount), (None, None))
+        self.assertEqual(over_both.reasons, ("clause_grants_coverage", "claim_exceeds_property_limit"))
         self.assertEqual(limited(1200, limit=None).outcome, None)
         other_currency = self.recommend(replace(FACTS, currency="USD"), replace(COVERED, terms=replace(TERMS, property_limit=Decimal(1))))
         self.assertEqual(other_currency.reasons, ("currency_unclear",))

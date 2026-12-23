@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from App.modules.agents.application.agents import session
-from App.modules.agents.application.ports import ToolFailed
+from App.modules.agents.application.ports import ToolFailed, Unavailable
 from App.modules.agents.application.serialization import dump, load
 from App.modules.agents.domain.claim import Document
 from App.modules.agents.domain.coverage import Coverage, PolicyTerms
@@ -24,6 +24,11 @@ class AgentCase(unittest.TestCase):
 
     def facts(self):
         return self.run_agent("claims")[0]
+
+    def assert_refusals(self, logs, *expected):
+        """Everything the agents module wrote to the log is the line about each refused reply, and nothing besides it."""
+        self.assertEqual([record.getMessage() for record in logs.records],
+                         ["agent_tool_reply_refused " + json.dumps({"analysis_id": "a1", **line}) for line in expected])
 
 
 class ClaimsAgentTests(AgentCase):
@@ -62,7 +67,14 @@ class ClaimsAgentTests(AgentCase):
                 finding, step = self.run_agent("claims", AnalysisState(replace(CLAIM, claim_reference="C-1")),
                                                tools=FakeTools(get_claim_documents=result))
             self.assertEqual((finding, step.status, step.error), (None, "failed", "ToolFailed"))
-        self.assertIn('"reply": "ClaimDocuments", "problems": ["documents: missing"]', logs.output[0])
+        self.assertIn('"tool": "get_claim_documents", "reply": "ClaimDocuments", "problems": ["documents: missing"]', logs.output[0])
+
+    def test_at_most_ten_broken_rules_of_a_reply_are_written(self):
+        tools = FakeTools(get_claim_documents={"documents": [{"name": "x"}] * 12})
+        with self.assertLogs("App.modules.agents", logging.DEBUG) as logs:
+            self.run_agent("claims", AnalysisState(replace(CLAIM, claim_reference="C-1")), tools=tools)
+        self.assert_refusals(logs, {"agent": "claims", "tool": "get_claim_documents", "reply": "ClaimDocuments",
+                                    "problems": [f"documents.{number}.text: missing" for number in range(10)]})
 
     def test_identifiers_do_not_reach_the_model(self):
         self.run_agent("claims")
@@ -182,12 +194,16 @@ class PolicyAgentTests(AgentCase):
         undecided, differs = "event_outside_recorded_period", "contract_differs_from_record"
         for name, record, changes, expected in (
             ("the text states no period", {"text": self.BARE, **later}, self.UNREAD, ("undetermined", (undecided,))),
-            ("the text puts the event inside", later, {}, ("undetermined", (undecided, differs))),
+            ("the text puts the event inside", later, {}, ("undetermined", (undecided, differs, "start_differs_from_record"))),
             ("the model names the start of the record without words of the text for it", {"text": self.BARE, **later},
              {**self.UNREAD, "start": {"value": "2026-06-01", "quote": "Valid from 01.06.2026"}}, ("undetermined", (undecided,))),
             ("the text states the same period", {"text": from_june, **later}, june, ("not_covered", ("event_outside_policy_period",))),
             ("the text states another start that excludes the event as well", {"text": from_june, "start": "2026-07-01"}, june,
-             ("not_covered", ("event_outside_policy_period", differs))),
+             ("not_covered", ("event_outside_policy_period", differs, "start_differs_from_record"))),
+            ("the text states the same end, which lies before the event",
+             {"text": "Insurance contract. Valid from 01.01.2026 to 31.03.2026. " + self.BARE, "start": "2026-01-01", "end": "2026-03-31"},
+             {**self.UNREAD, "start": {"value": "2026-01-01", "quote": "Valid from 01.01.2026"}, "end": {"value": "2026-03-31", "quote": "to 31.03.2026"}},
+             ("not_covered", ("event_outside_policy_period",))),
         ):
             with self.subTest(name):
                 coverage = self.recorded(record, **changes)
@@ -196,27 +212,66 @@ class PolicyAgentTests(AgentCase):
         only_the_end = self.recorded({"text": self.BARE, "start": "2026-01-01", "end": "2026-03-31"}, **self.UNREAD)
         self.assertEqual((only_the_end.status, only_the_end.reasons), ("undetermined", (undecided,)))
 
+    def test_a_denial_for_another_reason_stays_when_only_the_record_leaves_the_event_out(self):
+        """Such a denial does not rest on the day of the record. That day is still named, and the expert reads it."""
+        later, undecided = {"start": "2026-06-01", "end": "2026-12-31"}, "event_outside_recorded_period"
+        rule = {"quote": "Damage caused during racing is excluded.", "explanation": "It was a race.", "applies": True}
+        racing = self.BARE + " Damage caused during racing is excluded."
+        for name, record, changes, expected in (
+            ("an exclusion applies and the text states no period", {"text": racing, **later}, {**self.UNREAD, "exclusions": [rule]},
+             ("not_covered", ("exclusion_applies", undecided))),
+            ("an exclusion applies and the text puts the event inside", later, {"exclusions": [rule]},
+             ("not_covered", ("exclusion_applies", undecided, "contract_differs_from_record", "start_differs_from_record"))),
+            ("the clause denies coverage", {"text": self.BARE, **later}, {**self.UNREAD, "opinion": "not_covered"},
+             ("not_covered", ("clause_denies_coverage", undecided))),
+            ("the exclusion does not stand in the contract", {"text": self.BARE, **later}, {**self.UNREAD, "exclusions": [rule]},
+             ("undetermined", (undecided,))),
+        ):
+            with self.subTest(name):
+                coverage = self.recorded(record, **changes)
+                self.assertEqual((coverage.status, coverage.reasons), expected)
+
+    def test_a_period_put_together_from_both_sources_that_ends_before_it_starts_is_a_difference(self):
+        """The record states only the end, and the text a start that lies after it."""
+        record = {"text": "Insurance contract. Valid from 01.06.2026. " + self.BARE, "end": "2026-03-31"}
+        changes = {**self.UNREAD, "start": {"value": "2026-06-01", "quote": "Valid from 01.06.2026"}}
+        before = self.recorded(record, **changes)  # the event of 12.05.2026 lies before the start that the text states
+        self.assertEqual((before.status, before.reasons), ("not_covered", ("event_outside_policy_period", "contract_differs_from_record")))
+        self.assertEqual((before.terms.start, before.terms.end), (date(2026, 6, 1), date(2026, 3, 31)))
+        state = AnalysisState(replace(CLAIM, policy_number="P-7"), replace(self.facts(), event_date=date(2026, 7, 1)))
+        after = self.run_agent("policy", state, answers=replies(PolicyOutput=changes),
+                               tools=FakeTools(get_policy={"policy_number": "P-7", **record}))[0]
+        self.assertEqual((after.status, after.reasons), ("undetermined", ("event_outside_recorded_period", "contract_differs_from_record")))
+
     def test_a_term_that_the_model_reports_differently_from_the_record_is_left_to_the_expert(self):
-        """The record counts, and the claim is neither approved nor denied on a term the two sources disagree on."""
+        """The record counts, and the claim is neither approved nor denied on a term the two sources disagree on.
+        The reasons name the term."""
         unquoted = {"value": "2026-03-31", "quote": "valid until 31 March 2026"}
+        until_april = "Insurance contract. Valid from 01.01.2026 to 30.04.2026. " + self.BARE
         for record, changes, name, value in (
             ({"deductible": "100", "currency": "AZN"}, {"deductible": {"value": 50, "currency": "AZN", "quote": "The limit is 5 000 AZN"}}, "deductible", Decimal(100)),
+            ({"deductible": "0", "currency": "AZN"}, {"deductible": {"value": 50, "currency": "AZN", "quote": "The limit is 5 000 AZN"}}, "deductible", Decimal(0)),
+            # The period in the text ends before the event of 12.05.2026, and the record states a later end.
+            ({"text": until_april, "end": "2026-12-31"}, {**self.UNREAD, "start": {"value": "2026-01-01", "quote": "Valid from 01.01.2026"},
+                                                          "end": {"value": "2026-04-30", "quote": "to 30.04.2026"}}, "end", date(2026, 12, 31)),
             ({"end": "2027-06-30"}, {}, "end", date(2027, 6, 30)),
             ({"start": "2026-02-01"}, {}, "start", date(2026, 2, 1)),
             ({"end": "2026-12-31"}, {"end": unquoted}, "end", date(2026, 12, 31)),  # a date the model did not copy from the text
         ):
             with self.subTest(record=record, changes=changes):
                 coverage = self.recorded(record, **changes)
-                self.assertEqual((coverage.status, coverage.reasons), ("undetermined", ("contract_differs_from_record",)))
+                self.assertEqual((coverage.status, coverage.reasons),
+                                 ("undetermined", ("contract_differs_from_record", f"{name}_differs_from_record")))
                 self.assertEqual(getattr(coverage.terms, name), value)
 
     def test_a_denial_for_another_reason_stays_and_names_the_difference(self):
         rule = {"quote": "Damage caused during racing is excluded.", "explanation": "It was a race.", "applies": True}
         coverage = self.recorded({"end": "2027-06-30"}, exclusions=[rule])
-        self.assertEqual((coverage.status, coverage.reasons), ("not_covered", ("exclusion_applies", "contract_differs_from_record")))
+        self.assertEqual((coverage.status, coverage.reasons),
+                         ("not_covered", ("exclusion_applies", "contract_differs_from_record", "end_differs_from_record")))
         # A clause that denies coverage is the reading of a model, which a difference between the sources puts in doubt.
         denied = self.recorded({"end": "2027-06-30"}, opinion="not_covered")
-        self.assertEqual((denied.status, denied.reasons), ("undetermined", ("contract_differs_from_record",)))
+        self.assertEqual((denied.status, denied.reasons), ("undetermined", ("contract_differs_from_record", "end_differs_from_record")))
 
     def test_the_currency_of_the_record_counts_also_without_an_amount(self):
         other = self.recorded({"currency": "USD"})
@@ -233,9 +288,14 @@ class PolicyAgentTests(AgentCase):
         ({"policy_number": "P-7", "text": POLICY, "property_limit": "100"}, "reply: amount_without_currency"),
         ({"policy_number": "P-7", "text": POLICY, "deductible": "0"}, "reply: amount_without_currency"),
         ({"policy_number": "P-7", "text": POLICY, "property_limit": "0", "currency": "AZN"}, "property_limit: greater_than"),
-        ({"policy_number": "P-7", "text": POLICY, "property_limit": "5 000", "currency": "AZN"}, "property_limit: decimal_parsing"),
-        ({"policy_number": "P-7", "text": POLICY, "property_limit": "5000.125", "currency": "AZN"}, "property_limit: decimal_max_places"),
-        ({"policy_number": "P-7", "text": POLICY, "deductible": "-1", "currency": "AZN"}, "deductible: greater_than_equal"),
+        # An amount written as text is 40000 or 40000.50 and nothing else: "40.000" would be read as forty.
+        *(({"policy_number": "P-7", "text": POLICY, field: written, "currency": "AZN"}, f"{field}: amount_not_plain")
+          for field in ("property_limit", "deductible")
+          for written in ("5 000", "5000.125", "40.000", "5,000", "-1", "+5000", " 5000", "5000\n", "1e3", ".5", "5.", "５０００", "1234567890123456")),
+        ({"policy_number": "P-7", "text": POLICY, "property_limit": 5000.125, "currency": "AZN"}, "property_limit: decimal_max_places"),
+        ({"policy_number": "P-7", "text": POLICY, "property_limit": 10 ** 15, "currency": "AZN"}, "property_limit: decimal_max_digits"),
+        ({"policy_number": "P-7", "text": POLICY, "property_limit": True, "currency": "AZN"}, "property_limit: decimal_type"),
+        ({"policy_number": "P-7", "text": POLICY, "deductible": -1, "currency": "AZN"}, "deductible: greater_than_equal"),
         ({"policy_number": "P-7", "text": POLICY, "deductible": "100", "currency": "manat"}, "currency: string_pattern_mismatch"),
         ({"policy_number": "P-7", "text": POLICY, "start": "2026-12-31", "end": "2026-01-01"},
          "reply: end_before_start"),
@@ -244,9 +304,21 @@ class PolicyAgentTests(AgentCase):
         ({"policy_number": "P-7", "text": POLICY, "end": "0"}, "end: date_not_iso"),
         ({"policy_number": "P-7", "text": POLICY, "end": "31.12.2026"}, "end: date_not_iso"),
         ({"policy_number": "P-7", "text": POLICY, "end": "2026-12-31T00:00:00"}, "end: date_not_iso"),
-        ({"policy_number": "P-7", "text": POLICY, "end": "2026-02-30"}, "end: date_from_datetime_parsing"),
+        ({"policy_number": "P-7", "text": POLICY, "end": "２０２６-12-31"}, "end: date_not_iso"),
+        ({"policy_number": "P-7", "text": POLICY, "end": "2026-02-30"}, "end: date_not_a_day"),
+        ({"policy_number": "P-7", "text": POLICY, "start": 0}, "start: date_not_iso"),
+        ({"policy_number": "P-7", "text": POLICY, "start": "0"}, "start: date_not_iso"),
+        ({"policy_number": "P-7", "text": POLICY, "start": "01.01.2026"}, "start: date_not_iso"),
+        ({"policy_number": "P-7", "text": POLICY, "start": "2026-13-01"}, "start: date_not_a_day"),
         ({"policy_number": "P-7", "found": False, "text": POLICY}, "reply: not_found_with_text_or_terms"),
+        ({"policy_number": "P-7", "found": False, "start": "2026-01-01"}, "reply: not_found_with_text_or_terms"),
         ({"policy_number": "P-7", "found": False, "end": "2026-12-31"}, "reply: not_found_with_text_or_terms"),
+        ({"policy_number": "P-7", "found": False, "currency": "AZN"}, "reply: not_found_with_text_or_terms"),
+        ({"policy_number": "P-7", "found": False, "property_limit": "100", "currency": "AZN"}, "reply: not_found_with_text_or_terms"),
+        ({"policy_number": "P-7", "found": False, "deductible": "0", "currency": "AZN"}, "reply: not_found_with_text_or_terms"),
+        # A server that reports a failure of its own in fields this application does not know has not said "no such contract".
+        ({"policy_number": "P-7", "found": False, "error": "timeout"}, "reply: not_found_with_other_fields"),
+        ({"policy_number": "P-7", "found": False, "status": "cancelled", "message": "upstream unavailable"}, "reply: not_found_with_other_fields"),
         ({"policy_number": "P-7", "found": "false"}, "found: bool_type"),
         ({"policy_number": "P-7", "found": 0}, "found: bool_type"),
         ({"found": False}, "policy_number: missing"),
@@ -255,29 +327,46 @@ class PolicyAgentTests(AgentCase):
     )
 
     def test_a_record_that_makes_no_sense_is_a_failed_tool_and_the_log_says_which_rule_it_broke(self):
-        """The format stays strict. The log names the field and the rule, and never a value of the reply."""
-        claim = replace(CLAIM, policy_number="P-7")
+        """The format stays strict. The log names the tool, the field and the rule, and never a value of the reply:
+        the whole line is compared, and so is everything else that the agents module writes during the run.
+
+        A rule such as date_not_iso is a rule of this application. The others, such as greater_than or bool_type, are
+        the names that pydantic gives to the rules of the fields."""
+        state = AnalysisState(replace(CLAIM, policy_number="P-7"), self.facts())
         for record, problem in self.REFUSED:
-            with self.subTest(record=record), self.assertLogs("App.modules.agents.application.agents.team", logging.WARNING) as logs:
-                finding, step = self.run_agent("policy", AnalysisState(claim, self.facts()), tools=FakeTools(get_policy=record))
+            with self.subTest(record=record):
+                with self.assertLogs("App.modules.agents", logging.DEBUG) as logs:
+                    finding, step = self.run_agent("policy", state, tools=FakeTools(get_policy=record))
                 self.assertEqual((finding, step.status, step.error), (None, "failed", "ToolFailed"))
-                line, = logs.output
-                name, _, written = line.partition("agent_tool_reply_refused ")
-                self.assertEqual(json.loads(written), {"analysis_id": "a1", "agent": "policy", "reply": "PolicyRecord", "problems": [problem]})
-                for value in (*(str(value) for name, value in record.items() if name not in {"found"} and str(value) not in {"0", ""}),
-                              "Insurance contract"):
-                    self.assertNotIn(value, written.replace("PolicyRecord", ""))
+                self.assert_refusals(logs, {"agent": "policy", "tool": "get_policy", "reply": "PolicyRecord", "problems": [problem]})
 
     def test_several_broken_rules_are_all_named_and_a_reply_that_fits_writes_nothing(self):
-        claim = replace(CLAIM, policy_number="P-7")
+        state = AnalysisState(replace(CLAIM, policy_number="P-7"), self.facts())
         record = {"policy_number": "P-7", "text": POLICY, "end": "31.12.2026", "property_limit": "0", "currency": "AZN1"}
-        with self.assertLogs("App.modules.agents.application.agents.team", logging.WARNING) as logs:
-            self.run_agent("policy", AnalysisState(claim, self.facts()), tools=FakeTools(get_policy=record))
-        self.assertEqual(json.loads(logs.output[0].partition("agent_tool_reply_refused ")[2])["problems"], [
-            "end: date_not_iso", "property_limit: greater_than", "currency: string_pattern_mismatch"])
-        with self.assertNoLogs("App.modules.agents.application.agents.team", logging.WARNING):
+        with self.assertLogs("App.modules.agents", logging.DEBUG) as logs:
+            self.run_agent("policy", state, tools=FakeTools(get_policy=record))
+        self.assert_refusals(logs, {"agent": "policy", "tool": "get_policy", "reply": "PolicyRecord", "problems": [
+            "end: date_not_iso", "property_limit: greater_than", "currency: string_pattern_mismatch"]})
+        with self.assertNoLogs("App.modules.agents", logging.DEBUG):
             self.recorded({"end": "2026-12-31"})
-            self.run_agent("policy", AnalysisState(claim, self.facts()), tools=FakeTools(get_policy=ToolFailed("x")))
+            self.run_agent("policy", state, tools=FakeTools(get_policy=ToolFailed("x")))
+
+    def test_what_a_record_may_leave_open_and_how_it_may_write_an_amount(self):
+        nothing = {"found": None, "start": None, "end": None, "deductible": None, "property_limit": None, "currency": None}
+        self.assertEqual(self.recorded(nothing), self.recorded())
+        one_day = self.recorded({"text": self.BARE, "start": "2026-05-12", "end": "2026-05-12"}, **self.UNREAD)
+        self.assertEqual((one_day.status, one_day.terms.start, one_day.terms.end), ("covered", date(2026, 5, 12), date(2026, 5, 12)))
+        amounts = self.recorded({"property_limit": 9000.5, "deductible": "100.50", "currency": "AZN"})
+        self.assertEqual((amounts.terms.property_limit, amounts.terms.deductible), (Decimal("9000.5"), Decimal("100.50")))
+        unknown = FakeTools(get_policy={"policy_number": "P-7", "found": False, "text": None, "end": None, "message": None})
+        self.assertEqual(self.coverage(replace(CLAIM, policy_number="P-7"), unknown).reasons, ("policy_not_found",))
+
+    def test_a_backslash_in_a_text_of_the_reply_is_not_taken_for_the_null_character(self):
+        """PostgreSQL cannot store the null character, so it is taken out of a reply. A text that only looks like it stays."""
+        for text, kept in ((POLICY + " C:\\u0000", POLICY + " C:\\u0000"), (POLICY + "\x00", POLICY)):
+            with self.subTest(text=text):
+                self.coverage(replace(CLAIM, policy_number="P-7"), FakeTools(get_policy={"policy_number": "P-7", "text": text}))
+                self.assertEqual(json.loads(self.model.requests[0][1])["contract"], kept)
 
     def test_a_server_that_answers_the_old_way_is_read_as_before(self):
         claim = replace(CLAIM, policy_number="P-7")
@@ -290,6 +379,15 @@ class LegalAgentTests(AgentCase):
         self.search = search or FakeSearch(HIT)
         coverage = Coverage("covered", (), "submitted", insurance_type=insurance_type)
         return self.run_agent("legal", AnalysisState(CLAIM, self.facts(), coverage), answers=replies(**changes), search=self.search)[0]
+
+    def test_the_model_is_given_the_reasons_of_the_coverage_as_the_submitter_reads_them(self):
+        """The submitter reads the questions and the findings, and a model writes those from what it is given."""
+        coverage = Coverage("undetermined", ("policy_not_found", "event_date_unknown"), "none")
+        self.run_agent("legal", AnalysisState(CLAIM, self.facts(), coverage), search=FakeSearch(HIT))
+        self.assertEqual(self.model.names, ["QuestionsOutput", "LegalOutput"])
+        self.assertEqual([json.loads(content)["coverage"] for _, content in self.model.requests],
+                         [["contract_not_confirmed", "event_date_unknown"]] * 2)
+        self.assertNotIn("policy_not_found", json.dumps(self.model.requests))
 
     def test_references_come_from_the_index(self):
         evidence = self.legal()
@@ -359,13 +457,23 @@ class RiskAgentTests(AgentCase):
 
     def test_a_reply_about_related_claims_that_does_not_fit_is_logged_although_the_step_goes_on(self):
         tools = FakeTools(find_related_claims={"claims": [{"reference": "C-2", "event_date": "12.05.2026"}]})
-        with self.assertLogs("App.modules.agents.application.agents.team", logging.WARNING) as logs:
+        with self.assertLogs("App.modules.agents", logging.DEBUG) as logs:
             found = self.risks(replace(CLAIM, policy_number="P-7"), tools=tools)
+        self.assertIn("related_claims_not_checked", found)
         self.assertEqual(found["related_claims_not_checked"].severity, "high")
-        written = json.loads(logs.output[0].partition("agent_tool_reply_refused ")[2])
-        self.assertEqual((written["agent"], written["reply"], written["problems"]),
-                         ("risk", "RelatedClaims", ["claims.0.event_date: date_from_datetime_parsing"]))
-        self.assertNotIn("12.05.2026", logs.output[0])
+        self.assert_refusals(logs, self.REFUSED_CLAIMS)
+
+    REFUSED_CLAIMS = {"agent": "risk", "tool": "find_related_claims", "reply": "RelatedClaims",
+                      "problems": ["claims.0.event_date: date_from_datetime_parsing"]}
+
+    def test_a_refused_reply_is_logged_also_when_the_run_ends_in_order_to_be_repeated(self):
+        """The model does not answer after the reply was refused. The attempt ends without a step, and the line is written."""
+        tools = FakeTools(find_related_claims={"claims": [{"reference": "C-2", "event_date": "12.05.2026"}]})
+        state = AnalysisState(replace(CLAIM, policy_number="P-7"), self.facts())
+        team = make_team(FakeModel({**replies(), "RisksOutput": Unavailable("model")}), tools=tools)
+        with self.assertLogs("App.modules.agents", logging.DEBUG) as logs, self.assertRaises(Unavailable):
+            team.run("risk", "a1", state, tolerant=False)
+        self.assert_refusals(logs, self.REFUSED_CLAIMS)
 
     def unknown_policy(self, **claim):
         """The risks of a claim whose policy number the insurer does not know."""
@@ -374,6 +482,7 @@ class RiskAgentTests(AgentCase):
         return {risk.kind: (risk.severity, risk.origin) for risk in finding.risks}
 
     def test_a_contract_handed_in_for_a_number_the_insurer_does_not_know_is_pointed_out_to_the_expert(self):
+        self.assertIn("contract_for_unknown_policy", self.unknown_policy())
         self.assertEqual(self.unknown_policy()["contract_for_unknown_policy"], ("high", "rule"))
         self.assertNotIn("contract_for_unknown_policy", self.unknown_policy(policy_text=None))
         self.assertNotIn("contract_for_unknown_policy", self.unknown_policy(policy_text=""))

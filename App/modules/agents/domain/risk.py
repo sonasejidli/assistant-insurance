@@ -54,8 +54,10 @@ def rule_risks(facts: ClaimFacts | None, coverage: Coverage | None, legal: Legal
             add("other_claim_for_same_date", "high", *same_day)
     if coverage:
         terms = coverage.terms
-        if period := {"event_outside_policy_period", "event_outside_recorded_period"} & set(coverage.reasons):
-            add(period.pop(), "high", facts.event_date if facts else None, terms.start, terms.end)
+        period = next((reason for reason in ("event_outside_policy_period", "event_outside_recorded_period")
+                       if reason in coverage.reasons), None)
+        if period and facts:
+            add(period, "high", facts.event_date, terms.start, terms.end)
         elif facts and facts.event_date and terms.start and (facts.event_date - terms.start).days <= early_claim_days:
             add("event_soon_after_policy_start", "medium", facts.event_date, terms.start)
         if facts and facts.claimed_amount and terms.limit and _same_currency(facts, coverage) and facts.claimed_amount > terms.limit:

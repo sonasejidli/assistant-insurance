@@ -38,8 +38,8 @@ class LegalSearch(Protocol):
 class ToolFailed(RuntimeError):
     """A configured tool did not return a usable result.
 
-    problems says which fields of the reply broke which rule. It names fields and rules and never a value, so it may
-    be written to the log.
+    problems names the tool and the kind of reply, and then says which fields of the reply broke which rule. It names
+    fields and rules and never a value, so it may be written to the log.
     """
 
     def __init__(self, reason: str = "", problems: tuple[str, ...] = ()):

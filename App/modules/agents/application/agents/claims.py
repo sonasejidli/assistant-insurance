@@ -43,7 +43,7 @@ class ClaimsAgent:
         if claim.claim_reference is None:
             return ()
         result = self.tools.call("claims", "get_claim_documents", {"claim_reference": claim.claim_reference})
-        return () if result is None else tuple(tool_result(ClaimDocuments, result).documents)
+        return () if result is None else tuple(tool_result("get_claim_documents", ClaimDocuments, result).documents)
 
 
 def claim_data(claim: Submission, documents: tuple[Document, ...]) -> dict:

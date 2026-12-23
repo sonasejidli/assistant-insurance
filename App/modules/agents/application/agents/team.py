@@ -37,20 +37,23 @@ class AgentTeam:
         """
         session, start, finding = Session(self.model, tolerant=tolerant), perf_counter(), None
         try:
-            finding = self.agents[name](state, session)
-        except Exception as exc:
-            session.note(exc)
-        step = Step(
-            agent=name, status="failed" if finding is None else "completed",
-            latency_ms=round((perf_counter() - start) * 1000, 2), input_tokens=session.input_tokens,
-            output_tokens=session.output_tokens, model_calls=session.calls, input_chars=session.input_chars,
-            output={} if finding is None else counts(finding), error=", ".join(session.errors) or None,
-        )
-        self.log(analysis_id, step)
-        for reply, *problems in session.refusals:
-            # Why the reply of a tool was refused: the fields and the rules they broke. No value of the reply is written.
-            log.warning("agent_tool_reply_refused %s", json.dumps(
-                {"analysis_id": analysis_id, "agent": name, "reply": reply, "problems": problems}))
+            try:
+                finding = self.agents[name](state, session)
+            except Exception as exc:
+                session.note(exc)
+            step = Step(
+                agent=name, status="failed" if finding is None else "completed",
+                latency_ms=round((perf_counter() - start) * 1000, 2), input_tokens=session.input_tokens,
+                output_tokens=session.output_tokens, model_calls=session.calls, input_chars=session.input_chars,
+                output={} if finding is None else counts(finding), error=", ".join(session.errors) or None,
+            )
+            self.log(analysis_id, step)
+        finally:
+            # Also when the run ends here to be repeated: the reply was refused in this attempt.
+            for tool, reply, *problems in session.refusals:
+                # Why the reply of a tool was refused: the fields and the rules they broke. No value of the reply is written.
+                log.warning("agent_tool_reply_refused %s", json.dumps(
+                    {"analysis_id": analysis_id, "agent": name, "tool": tool, "reply": reply, "problems": problems}))
         return finding, step
 
 

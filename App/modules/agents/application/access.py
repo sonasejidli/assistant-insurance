@@ -17,8 +17,14 @@ def may_review(analysis: Analysis, actor: Actor) -> bool:
 
 
 # Reasons of the coverage finding that only the expert reads, and what the submitter reads in their place.
-# Whether the insurer knows a contract number is not told to whoever types that number into a claim.
+# This keeps the words of the expert from the submitter. It does not keep the fact from them: the finding of a
+# number that the insurer knows names the insurer's system as the source of the contract and shows its terms.
 EXPERT_ONLY = {"policy_not_found": "contract_not_confirmed"}
+
+
+def for_submitter(reasons: tuple[str, ...]) -> tuple[str, ...]:
+    """The reasons as a submitter reads them. Whatever is written for a submitter may only be given these."""
+    return tuple(dict.fromkeys(EXPERT_ONLY.get(reason, reason) for reason in reasons))
 
 
 def visible(analysis: Analysis, actor: Actor) -> Analysis | None:
@@ -29,6 +35,6 @@ def visible(analysis: Analysis, actor: Actor) -> Analysis | None:
         return None
     coverage = analysis.state.coverage
     if coverage is not None:
-        coverage = replace(coverage, reasons=tuple(dict.fromkeys(EXPERT_ONLY.get(reason, reason) for reason in coverage.reasons)))
+        coverage = replace(coverage, reasons=for_submitter(coverage.reasons))
     return replace(analysis, error=None, state=replace(analysis.state, coverage=coverage, risks=None, recommendation=None,
                                                        review=None, steps=()))

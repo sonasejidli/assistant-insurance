@@ -35,8 +35,7 @@ class VisibleTests(unittest.TestCase):
     def test_the_expert_reads_the_exact_reason(self):
         whole = analysis("policy_not_found")
         self.assertIs(visible(whole, EXPERT), whole)
-        self.assertEqual(visible(whole, EXPERT).state.coverage.reasons, ("policy_not_found",))
-        self.assertEqual(visible(whole, EXPERT).state.recommendation.reasons, ("policy_not_found",))
+        self.assertEqual((whole.state.coverage.reasons, whole.state.recommendation.reasons), (("policy_not_found",),) * 2)
 
     def test_an_expert_who_submitted_the_claim_reads_what_a_submitter_reads(self):
         own = visible(analysis("policy_not_found", submitted_by=EXPERT.email), EXPERT)
@@ -47,6 +46,8 @@ class VisibleTests(unittest.TestCase):
             self.assertEqual(visible(analysis(*reasons), OWNER).state.coverage.reasons, reasons)
         self.assertEqual(visible(analysis("policy_not_found", "contract_not_confirmed", "no_contract"), OWNER).state.coverage.reasons,
                          ("contract_not_confirmed", "no_contract"))
+        self.assertEqual(visible(analysis("no_contract", "policy_not_found"), OWNER).state.coverage.reasons,
+                         ("no_contract", "contract_not_confirmed"))
 
     def test_an_analysis_without_a_coverage_finding_and_one_of_somebody_else(self):
         bare = replace(analysis(), state=AnalysisState(CLAIM))

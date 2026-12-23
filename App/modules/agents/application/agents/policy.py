@@ -42,9 +42,9 @@ class PolicyAgent:
         result = self.tools.call("policy", "get_policy", {"policy_number": claim.policy_number})
         if result is None:
             return None
-        record = tool_result(PolicyRecord, result)
+        record = tool_result("get_policy", PolicyRecord, result)
         if record.policy_number != claim.policy_number:
-            raise ToolFailed("another_policy", ("PolicyRecord", "policy_number: another_policy"))
+            raise ToolFailed("another_policy", ("get_policy", "PolicyRecord", "policy_number: another_policy"))
         return record
 
     @staticmethod
@@ -71,11 +71,13 @@ def read_contract(output: PolicyOutput, text: str, facts: ClaimFacts, source: Co
     """Keep what the contract really says, and do not let anything unconfirmed lead to coverage.
 
     A term that the insurer's system states counts before the same term read in the text. Where the model reports
-    another value for it, quoted or not, the two sources disagree and coverage is left to the expert. Only an
-    exclusion that stands in the contract, or a period in its text that leaves the event out, still denies it.
+    another value for it, quoted or not, the two sources disagree: the reasons name the term and coverage is left
+    to the expert. The same holds when one day of the period comes from the record and the other from the text and
+    the period would end before it starts. Only an exclusion that stands in the contract still denies such a claim,
+    or a period that leaves the event out by the days of the record and by the days found in the text alike.
 
-    The period of the record alone never denies a claim. Unless the dates found in the text put the event outside
-    the contract as well, the expert decides.
+    The period of the record alone never denies a claim. If only the record leaves the event out, the claim is
+    denied when the contract denies it for another reason, and otherwise the expert decides.
     """
     days = {name: fact for name in ("start", "end") if (fact := getattr(output, name))}
     sums = {name: fact for name in ("limit", "deductible") if (fact := getattr(output, name))}
@@ -96,23 +98,35 @@ def read_contract(output: PolicyOutput, text: str, facts: ClaimFacts, source: Co
     read = {name: fact.value for name, fact in confirmed.items()}
     reported = {name: fact.value for name, fact in (days | sums).items()}
     stated = {name: value for name in ("start", "end", "deductible") if (value := getattr(recorded, name)) is not None}
-    differing = {name for name, value in stated.items() if name in reported and reported[name] != value}
+    differing = [name for name, value in stated.items() if name in reported and reported[name] != value]
+    merged = {**read, **stated}
+    # One day of the period from the record and the other from the text: together they may make no period at all.
+    inverted = bool(len(stated.keys() & {"start", "end"}) == 1 and merged.get("start") and merged.get("end")
+                    and merged["end"] < merged["start"])
+    disagree = bool(differing) or inverted
     currencies = {fact.currency for name, fact in confirmed.items() if name in sums}
     if recorded.currency:
         currencies.add(recorded.currency)
-    uncertain = bool({"limit", "deductible", "exclusions"} & set(unsupported)) or len(currencies) > 1 or bool(differing)
-    terms = PolicyTerms(**{**read, **stated}, currency=next(iter(currencies)) if len(currencies) == 1 else None,
+    uncertain = bool({"limit", "deductible", "exclusions"} & set(unsupported)) or len(currencies) > 1 or disagree
+    terms = PolicyTerms(**merged, currency=next(iter(currencies)) if len(currencies) == 1 else None,
                         property_limit=recorded.property_limit)
-    coverage = assess_coverage(facts, terms, opinion="undetermined" if uncertain else output.opinion, clause=clause,
+
+    def assess(with_terms: PolicyTerms) -> Coverage:
+        return assess_coverage(facts, with_terms, opinion="undetermined" if uncertain else output.opinion, clause=clause,
                                exclusions=exclusions, contract=source, unsupported=tuple(unsupported),
                                insurance_type=insurance_type)
+
+    coverage = assess(terms)
     status, reasons = coverage.status, coverage.reasons
     if "event_outside_policy_period" in reasons and not outside(facts.event_date, read.get("start"), read.get("end")):
-        status, reasons = "undetermined", ("event_outside_recorded_period",)
-    elif differing and status != "not_covered":
+        # Only the record leaves the event out. What the contract says apart from that decides whether it is denied.
+        apart = assess(replace(terms, start=read.get("start"), end=read.get("end")))
+        status, reasons = (("not_covered", (*apart.reasons, "event_outside_recorded_period")) if apart.status == "not_covered"
+                           else ("undetermined", ("event_outside_recorded_period",)))
+    elif disagree and status != "not_covered":
         status, reasons = "undetermined", ()
-    if differing:
-        reasons = (*reasons, "contract_differs_from_record")
+    if disagree:
+        reasons = (*reasons, "contract_differs_from_record", *(f"{name}_differs_from_record" for name in differing))
     return replace(coverage, status=status, reasons=reasons)
 
 

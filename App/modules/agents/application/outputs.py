@@ -23,9 +23,25 @@ class BrokenRule(ValueError):
 
 def written_date(value):
     """A day written as 2026-12-31 and nothing else. A number would be read as seconds since 1970."""
-    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
         raise BrokenRule("date_not_iso")
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        raise BrokenRule("date_not_a_day") from None
     return value
+
+
+def written_amount(value):
+    """An amount as a JSON number, or written as 40000 or 40000.50 and nothing else. "40.000" would be read as forty."""
+    if isinstance(value, str) and not re.fullmatch(r"[0-9]{1,13}(\.[0-9]{1,2})?", value):
+        raise BrokenRule("amount_not_plain")
+    return value
+
+
+def absent_is_found(value):
+    """null stands for a field that is left out, as it does for the terms."""
+    return True if value is None else value
 
 
 RecordedDate = Annotated[date, BeforeValidator(written_date)]
@@ -116,13 +132,23 @@ class PolicyRecord(BaseModel):
     """
 
     policy_number: str
-    found: StrictBool = True
+    found: Annotated[StrictBool, BeforeValidator(absent_is_found)] = True
     text: str | None = Field(default=None, min_length=1)
     start: RecordedDate | None = None
     end: RecordedDate | None = None
-    property_limit: Annotated[Decimal, Field(gt=0, max_digits=15, decimal_places=2)] | None = None
-    deductible: Amount | None = None
+    property_limit: Annotated[Decimal, BeforeValidator(written_amount), Field(gt=0, max_digits=15, decimal_places=2)] | None = None
+    deductible: Annotated[Amount, BeforeValidator(written_amount)] | None = None
     currency: Currency | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def nothing_beside_not_found(cls, data):
+        """A server may report a failure of its own in fields that this application does not know. Such a reply is
+        not the answer that the insurer has no contract with this number."""
+        if isinstance(data, dict) and data.get("found") is False and any(
+                value is not None for name, value in data.items() if name not in cls.model_fields):
+            raise BrokenRule("not_found_with_other_fields")
+        return data
 
     @model_validator(mode="after")
     def check(self):
