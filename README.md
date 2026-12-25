@@ -579,8 +579,8 @@ Run on 25 December 2026 on Windows 11, with Python 3.12, on the code of this com
 
 | Check | Command | Result |
 |---|---|---|
-| Backend tests in the application image, without network and without servers | `python -m unittest discover -s tests` | 851 tests, OK. 123 skipped because they need a server, 1 expected failure |
-| Backend tests with PostgreSQL 18, RabbitMQ 4.4.2, Redis 8 and Qdrant 1.18.0 | the same, with the four `*_TEST_URL` variables | 851 tests, OK. 8 skipped because they need a read replica, 1 expected failure |
+| Backend tests in the application image, without network and without servers | `python -m unittest discover -s tests` | 855 tests, OK. 123 skipped because they need a server, 1 expected failure |
+| Backend tests with PostgreSQL 18, RabbitMQ 4.4.2, Redis 8 and Qdrant 1.18.0 | the same, with the four `*_TEST_URL` variables | 855 tests, OK. 8 skipped because they need a read replica, 1 expected failure |
 | Types of the backend | `pyright` 1.1.414 | 0 errors |
 | Frontend tests | `vitest run` | 61 tests in 6 files, passed |
 | Rules of claim analysis on 7,000 invented cases | a script outside the repository | see [Limitations](#limitations) |
