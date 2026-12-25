@@ -82,6 +82,14 @@ class GatewayTests(unittest.TestCase):
         self.assertIn("proxy_next_upstream off;", frontend)
         self.assertIn("proxy_next_upstream off;", kubernetes)
 
+    def test_the_gateway_opens_a_new_connection_to_the_api_for_every_request(self):
+        """On a connection that was kept open, one POST in 11,385 was answered 502 while a container was replaced.
+        The line has to be there: without it nginx keeps connections open (since 1.29.7). scripts/smoke_test.py
+        counts the open connections of a running gateway."""
+        upstream = re.search(r"upstream api \{([^}]+)\}", directives("deploy/nginx/gateway.conf"))
+        self.assertIsNotNone(upstream)
+        self.assertEqual(re.findall(r"keepalive\s+(\S+);", upstream.group(1)), ["0"])
+
     def test_the_request_id_of_the_browser_reaches_the_api_unchanged(self):
         """The page sends an id with every question and shows no answer that comes back with another one."""
         for path in ("deploy/nginx/gateway.conf", "frontend/nginx.conf", "deploy/k8s/base/frontend-nginx.yaml"):

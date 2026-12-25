@@ -107,6 +107,13 @@ class Stack:
         return [found.groupdict() for line in self.compose("logs", "--no-log-prefix", "gateway").splitlines()
                 if (found := LINE.search(line))]
 
+    def kept_open(self):
+        """The connections from the gateway to an API container that are open at this moment."""
+        gateway = self.containers("gateway")[0]
+        lines = [line.split() for line in docker("exec", gateway, "netstat", "-tn").splitlines() if "ESTABLISHED" in line]
+        # Proto, Recv-Q, Send-Q, local address, foreign address, state. The check of its own health asks 127.0.0.1.
+        return [line[4] for line in lines if line[4].endswith(":8000") and not line[4].startswith("127.")]
+
     def queues(self):
         rows = self.compose("exec", "-T", "rabbitmq", "rabbitmqctl", "-q", "--no-table-headers", "list_queues", "name",
                             "messages").splitlines()
@@ -313,6 +320,11 @@ class SmokeTest:
         upstreams = {line["upstream"] for line in self.new_log() if line["path"] == "/readyz"}
         self.check("the gateway spreads requests over both API containers", answers == [200] * 40 and len(upstreams) == 2,
                    f"{len(upstreams)} containers answered 40 requests")
+        time.sleep(1)
+        open_now = self.stack.kept_open()
+        self.numbers["gateway_connections_kept_open"] = len(open_now)
+        self.check("the gateway keeps no connection to the API open between requests", not open_now,
+                   f"{len(open_now)} open after 40 requests")
         # The page sends an id with every question and shows no answer that comes back with another id.
         # A greeting is answered without a language model.
         sent = f"smoke-{self.run_id}"
