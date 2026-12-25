@@ -1,0 +1,14 @@
+Nümunə mətn. Bu mətn uydurmadır və yalnız tətbiqin smoke testi üçün yazılıb. Heç bir qanunun, qaydanın və ya real sığorta müqaviləsinin mətni deyil.
+
+Maddə 1. Sığorta hadisəsi barədə məlumat
+1.1. Sığorta hadisəsi baş verdikdə sığortalı bu barədə sığortaçıya üç iş günü ərzində yazılı məlumat verməlidir.
+1.2. Məlumatda hadisənin tarixi, yeri və qısa təsviri göstərilir.
+
+Maddə 2. Təqdim edilməli olan sənədlər
+2.1. Sığorta hadisəsi baş verdikdə sığortalı sığortaçıya aşağıdakı sənədləri təqdim etməlidir: sığorta ödənişi haqqında ərizə, sığorta şəhadətnaməsinin surəti, şəxsiyyəti təsdiq edən sənədin surəti və hadisəni təsdiq edən arayış.
+2.2. Zərərin məbləğini təsdiq edən sənədlər, o cümlədən təmir smetası və ödəniş qəbzləri ərizəyə əlavə olunur.
+2.3. Sənədlər tam təqdim edilmədikdə sığortaçı çatışmayan sənədlərin siyahısını sığortalıya yazılı bildirir.
+
+Maddə 3. Qərarın verilməsi
+3.1. Sığortaçı bütün sənədləri aldıqdan sonra on iş günü ərzində sığorta ödənişinin verilməsi və ya ondan imtina barədə qərar qəbul edir.
+3.2. İmtina barədə qərar əsaslandırılmalı və sığortalıya yazılı göndərilməlidir.

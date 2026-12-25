@@ -383,7 +383,7 @@ Run of 19 December 2026 with `--with replication,observability`: **44 checks pas
 | Monitoring | 11 of 11 expected metrics in Prometheus, 2536 of 2547 searches counted as cache hits, 14 alert rules loaded, one trace from the request to the worker's model calls |
 | Privacy | No text of a claim, password or secret in the traces or in 24,555 log lines of all containers. A word sent in a query string is in no log; all 8,337 request lines of the API name a route and nothing else |
 
-The whole run takes 25 to 40 minutes, most of it for building the search index. The stand-in answers every model call after one second, so the times say nothing about a real model. The database of the test is small (30 kB as a copy): the times of a copy and a restore say that the steps work, not how long they take with real data.
+The run builds its search index from the few short invented texts in `tests/smoke/index`, not from the documents in the image: encoding those took a CI runner 21 minutes in one run and more than the 30 minutes that one command of the test may take in another. With the invented texts the index took 13 seconds and the whole run 7 minutes on a developer's computer. A command that takes longer than its limit is a failed check that names the command. The numbers in the table above are from an earlier run with the documents of the image. The stand-in answers every model call after one second, so the times say nothing about a real model. The database of the test is small (30 kB as a copy): the times of a copy and a restore say that the steps work, not how long they take with real data.
 
 ### Load test
 
