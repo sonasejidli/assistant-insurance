@@ -68,7 +68,7 @@ The replica overlay changes the start command of the primary (`pg_hba.conf` and 
 
 ### Settings
 
-All settings come from the environment. None is in an image. The README lists the earlier ones; these are new:
+All settings come from the environment. None is in an image. [Configuration](configuration.md#environment-variables) lists the earlier ones; these are new:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -358,7 +358,7 @@ Read this before switching content on: masking by pattern does not recognize nam
 | Load test | see below | By hand |
 | MCP conformance of the connection to tool servers | `python scripts/mcp_conformance.py` | By hand |
 
-All four images are built here and scanned: the application, the frontend, the gateway and the one that makes the copies of the database. When Trivy fails because a base image got a fix, rebuild: each Dockerfile installs the system updates of the day. The gateway used to run the nginx image as it comes, which had nine fixable HIGH findings in busybox; built this way it has none. When it names a Python package, raise it in `App/requirements.lock` (README, "Updating dependencies").
+All four images are built here and scanned: the application, the frontend, the gateway and the one that makes the copies of the database. When Trivy fails because a base image got a fix, rebuild: each Dockerfile installs the system updates of the day. The gateway used to run the nginx image as it comes, which had nine fixable HIGH findings in busybox; built this way it has none. When it names a Python package, raise it in `App/requirements.lock` ([Configuration](configuration.md#updating-dependencies)).
 
 ### Smoke test
 
