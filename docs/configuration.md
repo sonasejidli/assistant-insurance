@@ -40,7 +40,7 @@ docker compose --env-file App/.env down
 
 ### Switch claim analysis on
 
-1. Add `AGENTS_ENABLED=1` and a value for `RABBITMQ_PASSWORD` to `App/.env`.
+1. Add `AGENTS_ENABLED=1`, a value for `RABBITMQ_PASSWORD` and the name of an OpenRouter model in `LLM_MODEL` to `App/.env`. The agents have no default model: without a name in `LLM_MODEL` or `AGENT_LLM_MODEL`, the API and the worker stop at startup with `AGENTS_ENABLED needs OPENROUTER_API_KEY and AGENT_LLM_MODEL or LLM_MODEL`.
 2. Start the application with the `agents` profile, which adds RabbitMQ, the relay and the worker:
 
    ```sh
@@ -67,6 +67,7 @@ Settings are read from `App/.env`, which Git ignores. Write the values without q
 | `POSTGRES_PASSWORD` | always | Password of the database that Compose creates. Letters and digits |
 | `LLM_MODEL`, `EMBED_MODEL`, `RERANK_MODEL` | optional | The answer model, the embedding model and the reranker. Each has a default |
 | `AGENTS_ENABLED` | for claim analysis | `1` turns claim analysis on |
+| `LLM_MODEL` or `AGENT_LLM_MODEL` | for claim analysis | The model of the agents. The default of the answer model does not apply to them |
 | `RABBITMQ_PASSWORD` | for claim analysis | Password of the broker. Letters and digits |
 | `MCP_SERVERS_FILE` | optional | JSON file with the MCP servers of an insurer. The file names the variable that holds a token and holds no secret itself |
 | `LLM_GENERATION_PROVIDER`, `GEMINI_API_KEY` | optional | Answers by Gemini instead of OpenRouter |

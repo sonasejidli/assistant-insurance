@@ -93,7 +93,7 @@ Email addresses are not verified, so make sure the account belongs to that perso
 | Variable | Default | Meaning |
 |---|---|---|
 | `AGENTS_ENABLED` | off | Turns the module on |
-| `AGENT_LLM_MODEL` | `LLM_MODEL` | OpenRouter model of the agents |
+| `AGENT_LLM_MODEL` | `LLM_MODEL` | OpenRouter model of the agents. One of the two has to be set: the default of the answer model does not apply to the agents, and without a name the API and the worker stop at startup |
 | `AGENT_LLM_TIMEOUT_MS` | 60000 | Time limit of one model call |
 | `AGENT_MAX_OUTPUT_TOKENS` | 4096 | Size limit of one reply |
 | `AGENT_WORKERS` | 2 | Analyses that one worker process runs at the same time |
@@ -224,6 +224,7 @@ This is a portfolio project. It shows an architecture and its tests, and it is n
 
 **Claim analysis**
 
+- How often the agents read a claim correctly was never measured. With a real model they ran only by hand, on invented claims on 17 and 19 December 2026: every agent answered, and an analysis took 76 to 89 seconds. The first run showed laws of another type of insurance among the legal findings, which was fixed (the test `test_laws_on_other_types_of_insurance_never_reach_the_model` repeats the mistake). In the run on a voluntary motor contract the Legal agent then found no fitting provision: the Civil Code is a staged text and not in the default index. The rule that only the record approves came after those runs, on 25 December 2026, and has run only with prepared model replies.
 - Only the fields of an insurer's record can lead to a recommendation to approve. No MCP server is included, and the web form has no field for a policy number, so every claim that is sent through the web form goes to the expert. An approval can be recommended only for a claim that arrives through the API with a policy number that a connected server knows.
 - The record is trusted. If a record states a wrong period and the model does not report the period of the text, the code follows the record.
 - The record has no field for the limit of the whole contract. A limit is known only from the text: one below the claimed amount sends the claim to the expert, and one that the model does not report is not applied at all, so the whole claimed amount is recommended.
