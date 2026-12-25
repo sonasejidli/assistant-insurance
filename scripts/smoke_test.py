@@ -630,6 +630,14 @@ class SmokeTest:
         again = self.stack.compose("run", "--rm", "-T", "relay", "python", "-m", "App.worker", "republish")
         self.stack.up(*SCALED)
         self.numbers["restore_seconds"] = round(time.time() - started)
+        # Every API container was away, so the gateway has to look their addresses up again before it reaches one.
+        # What an operator does after a restore: ask until the gateway answers, for at most 30 seconds.
+        back, reached = time.time(), False
+        while not reached and time.time() - back < 30:
+            reached = Client(self.base)("GET", "/readyz")[0] == 200 or time.sleep(0.5) or False
+        self.numbers["gateway_after_restore_seconds"] = round(time.time() - back, 1)
+        self.check("the gateway reaches the API again within 30 s after all its containers were replaced", reached,
+                   f"waited {self.numbers['gateway_after_restore_seconds']} s")
 
         session = self.claimant("GET", "/auth/session")[0]
         gone = (late("GET", "/auth/session")[0], Client(self.base)("POST", "/auth/login", {

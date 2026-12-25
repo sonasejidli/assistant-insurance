@@ -94,7 +94,7 @@ All settings come from the environment. None is in an image. The README lists th
 docker compose --env-file App/.env --profile agents up -d --scale api=3 --scale worker=4 --scale relay=2
 ```
 
-- **API.** The gateway looks the service name up every five seconds, so added and removed containers are noticed without a restart. It leaves a container alone for ten seconds after two failures.
+- **API.** The gateway looks the service name up every five seconds, so added and removed containers are noticed without a restart. After every API container was away at once (a restore, for example), it can answer 502 for a few seconds more, until its next lookup: ask `/readyz` through the gateway before you let requests in. It leaves a container alone for ten seconds after two failures.
 - **Workers.** A worker runs `AGENT_WORKERS` analyses at a time (default 2) and holds `EVENT_PREFETCH` events. To scale the two queues separately, run two groups of workers with `WORKER_QUEUES=analysis` and `WORKER_QUEUES=finalization`; the Kubernetes files do. An analysis waits for a language model most of the time, so scale by the length of `claims.analysis`, not by CPU.
 - **Relay.** One is enough for throughput. A second one is there so that events keep flowing while one is replaced.
 - **Gateway.** It opens a new connection to the API for every request (`keepalive 0`). On a connection that was kept open, a `POST` could leave at the moment the API closed it and was answered 502. A request that changes something is never sent twice. nginx repeats a request on another container only when the first could not be reached or answered 502 or 503, and never a `POST` that was already sent. The frontend's nginx and the Kubernetes frontend repeat nothing.

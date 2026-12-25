@@ -90,6 +90,13 @@ class GatewayTests(unittest.TestCase):
         self.assertIsNotNone(upstream)
         self.assertEqual(re.findall(r"keepalive\s+(\S+);", upstream.group(1)), ["0"])
 
+    def test_the_gateway_looks_the_api_up_again_soon_after_a_lookup_failed(self):
+        """After a restore every API container is new. With the default of 30 seconds the gateway answered 502 with the
+        old addresses although the containers were ready. scripts/smoke_test.py measures how long it takes."""
+        upstream = re.search(r"upstream api \{([^}]+)\}", directives("deploy/nginx/gateway.conf"))
+        self.assertIsNotNone(upstream)
+        self.assertEqual(re.findall(r"resolver_timeout\s+(\S+);", upstream.group(1)), ["5s"])
+
     def test_the_request_id_of_the_browser_reaches_the_api_unchanged(self):
         """The page sends an id with every question and shows no answer that comes back with another one."""
         for path in ("deploy/nginx/gateway.conf", "frontend/nginx.conf", "deploy/k8s/base/frontend-nginx.yaml"):
