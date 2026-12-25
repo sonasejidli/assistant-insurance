@@ -1,11 +1,13 @@
 """Policy Agent: whether the contract covers the claim."""
 
+from dataclasses import replace
+
 from App.modules.agents.application.agents.session import Session, tool_result
 from App.modules.agents.application.outputs import PolicyOutput, PolicyRecord
 from App.modules.agents.application.ports import ToolFailed, ToolGateway
 from App.modules.agents.domain.claim import ClaimFacts, Submission
-from App.modules.agents.domain.coverage import ContractSource, Coverage, Exclusion, PolicyTerms, assess_coverage
-from App.modules.agents.domain.grounding import quoted, quotes_amount
+from App.modules.agents.domain.coverage import ContractSource, Coverage, Exclusion, PolicyTerms, assess_coverage, outside
+from App.modules.agents.domain.grounding import quoted, quotes_amount, quotes_date
 from App.modules.agents.domain.redaction import redact
 from App.modules.agents.domain.state import AnalysisState
 
@@ -23,49 +25,108 @@ class PolicyAgent:
         claim, facts = state.submission, state.facts
         if facts is None:
             raise ValueError("The facts of the claim are missing")
-        text, source = self._contract(claim)
+        record = self._record(claim)
+        if record is not None and not record.found:
+            # The insurer knows no contract with this number, so a copy that came with the claim proves nothing.
+            return Coverage("undetermined", ("policy_not_found",), "none")
+        text, source = self._contract(claim, record)
         if text is None:
             return Coverage("undetermined", ("no_contract",), "none")
         output = session.ask(TASK, {"contract": text, "event": event(facts)}, PolicyOutput, language=claim.language)
-        return read_contract(output, redact(text), facts, source)
+        return read_contract(output, redact(text), facts, source, recorded_terms(record))
 
-    def _contract(self, claim: Submission) -> tuple[str | None, ContractSource]:
+    def _record(self, claim: Submission) -> PolicyRecord | None:
+        """What the insurer's system has for the number of the claim. None when no number or no such system is there."""
+        if not claim.policy_number:
+            return None
+        result = self.tools.call("policy", "get_policy", {"policy_number": claim.policy_number})
+        if result is None:
+            return None
+        record = tool_result("get_policy", PolicyRecord, result)
+        if record.policy_number != claim.policy_number:
+            raise ToolFailed("another_policy", ("get_policy", "PolicyRecord", "policy_number: another_policy"))
+        return record
+
+    @staticmethod
+    def _contract(claim: Submission, record: PolicyRecord | None) -> tuple[str | None, ContractSource]:
         """Prefer the insurer's own record to the copy that came with the claim."""
-        if claim.policy_number:
-            result = self.tools.call("policy", "get_policy", {"policy_number": claim.policy_number})
-            if result is not None:
-                record = tool_result(PolicyRecord, result)
-                if record.policy_number != claim.policy_number:
-                    raise ToolFailed("another_policy")
-                return record.text, "insurer_system"
+        if record is not None:
+            return record.text, "insurer_system"
         return (claim.policy_text, "submitted") if claim.policy_text else (None, "none")
 
 
-def read_contract(output: PolicyOutput, text: str, facts: ClaimFacts, source: ContractSource) -> Coverage:
-    """Keep what the contract really says, and do not let anything unconfirmed lead to coverage."""
+def recorded_terms(record: PolicyRecord | None) -> PolicyTerms:
+    """The terms that the insurer's system states as fields of their own.
+
+    Its limit is the limit for damage to property and stays one: it never takes the place of the limit of the contract.
+    """
+    if record is None:
+        return PolicyTerms()
+    return PolicyTerms(start=record.start, end=record.end, deductible=record.deductible, currency=record.currency,
+                       property_limit=record.property_limit)
+
+
+def read_contract(output: PolicyOutput, text: str, facts: ClaimFacts, source: ContractSource,
+                  recorded: PolicyTerms = PolicyTerms()) -> Coverage:
+    """Decide with the terms that the insurer's system states as fields, and keep what the text says apart.
+
+    The period, the deductible and the limit for damage to property count only as fields of the record. What the
+    model reports from the text for start, end, limit and deductible is kept as unverified where its quote stands in
+    the contract and holds the value: the expert sees it, and it never leads to coverage. Without a period in the
+    record no claim is found covered.
+
+    Where the model reports another start, end or deductible than the record states, quoted or not, the two sources
+    disagree: the reasons name the term and coverage is left to the expert. Only an exclusion that stands in the
+    contract still denies such a claim, or a period that leaves the event out by the days of the record and by the
+    days found in the text alike.
+
+    The period of the record alone never denies a claim. If only the record leaves the event out, the claim is
+    denied when the contract denies it for another reason, and otherwise the expert decides.
+    """
     days = {name: fact for name in ("start", "end") if (fact := getattr(output, name))}
     sums = {name: fact for name in ("limit", "deductible") if (fact := getattr(output, name))}
-    confirmed = {name: fact for name, fact in days.items() if quoted(fact.quote, [text])}
-    confirmed |= {name: fact for name, fact in sums.items() if quotes_amount(fact.quote, fact.value, [text])}
+    found = {name: fact for name, fact in days.items() if quotes_date(fact.quote, fact.value, [text])}
+    found |= {name: fact for name, fact in sums.items() if quotes_amount(fact.quote, fact.value, [text])}
     applying = [item for item in output.exclusions if item.applies]
     exclusions = tuple(Exclusion(item.quote, item.explanation) for item in applying if quoted(item.quote, [text]))
     clause = output.clause if quoted(output.clause, [text]) else None
     insurance_type = output.insurance.value if output.insurance and quoted(output.insurance.quote, [text]) else None
 
-    unsupported = [name for name in (*days, *sums) if name not in confirmed]
+    unsupported = [name for name in (*days, *sums) if name not in found]
     if output.insurance and insurance_type is None:
         unsupported.append("insurance_type")
     if output.clause and clause is None:
         unsupported.append("clause")
     if len(exclusions) < len(applying):
         unsupported.append("exclusions")
-    currencies = {fact.currency for name, fact in confirmed.items() if name in sums}
-    uncertain = bool({"limit", "deductible", "exclusions"} & set(unsupported)) or len(currencies) > 1
-    terms = PolicyTerms(**{name: fact.value for name, fact in confirmed.items()},
-                        currency=next(iter(currencies)) if len(currencies) == 1 else None)
-    return assess_coverage(facts, terms, opinion="undetermined" if uncertain else output.opinion, clause=clause,
-                           exclusions=exclusions, contract=source, unsupported=tuple(unsupported),
-                           insurance_type=insurance_type)
+    read = {name: fact.value for name, fact in found.items()}
+    reported = {name: fact.value for name, fact in (days | sums).items()}
+    stated = {name: value for name in ("start", "end", "deductible") if (value := getattr(recorded, name)) is not None}
+    differing = [name for name, value in stated.items() if name in reported and reported[name] != value]
+    currencies = {fact.currency for name, fact in found.items() if name in sums}
+    unverified = PolicyTerms(**read, currency=next(iter(currencies)) if len(currencies) == 1 else None)
+    if recorded.currency:
+        currencies.add(recorded.currency)
+    uncertain = bool({"limit", "deductible", "exclusions"} & set(unsupported)) or len(currencies) > 1 or bool(differing)
+    terms = replace(recorded, currency=next(iter(currencies)) if len(currencies) == 1 else None)
+
+    def assess(with_terms: PolicyTerms) -> Coverage:
+        return assess_coverage(facts, with_terms, opinion="undetermined" if uncertain else output.opinion, clause=clause,
+                               exclusions=exclusions, contract=source, unsupported=tuple(unsupported),
+                               insurance_type=insurance_type)
+
+    coverage = assess(terms)
+    status, reasons = coverage.status, coverage.reasons
+    if "event_outside_policy_period" in reasons and not outside(facts.event_date, read.get("start"), read.get("end")):
+        # Only the record leaves the event out. What the contract says apart from that decides whether it is denied.
+        apart = assess(replace(terms, start=None, end=None))
+        status, reasons = (("not_covered", (*apart.reasons, "event_outside_recorded_period")) if apart.status == "not_covered"
+                           else ("undetermined", ("event_outside_recorded_period",)))
+    elif differing and status != "not_covered":
+        status, reasons = "undetermined", ()
+    if differing:
+        reasons = (*reasons, "contract_differs_from_record", *(f"{name}_differs_from_record" for name in differing))
+    return replace(coverage, status=status, reasons=reasons, unverified=unverified)
 
 
 def event(facts: ClaimFacts) -> dict:

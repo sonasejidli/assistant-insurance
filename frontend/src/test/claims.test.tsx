@@ -289,7 +289,17 @@ describe("my claims", () => {
     backend({
       "GET /auth/session": { body: CLAIMANT },
       "GET /claims/analyses?limit=100": { body: { analyses: [DECIDED] } },
-      [`GET /claims/analyses/${ID}`]: { body: { ...DECIDED, ...hidden } },
+      [`GET /claims/analyses/${ID}`]: {
+        body: {
+          ...DECIDED,
+          ...hidden,
+          coverage: {
+            ...DECIDED.coverage,
+            reasons: ["contract_not_confirmed"],
+            terms: { ...DECIDED.coverage?.terms, property_limit: "40000" },
+          },
+        },
+      },
     });
     open("/claims");
     expect(await screen.findByRole("heading", { name: text.list.title })).toBeInTheDocument();
@@ -300,6 +310,15 @@ describe("my claims", () => {
     for (const name of [text.review.title, text.details.risks, text.details.law])
       expect(screen.queryByRole("heading", { name })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: text.review.submit })).not.toBeInTheDocument();
+    // The reply holds the coverage finding with the terms of the insurer's record. The claimant's page shows none of it.
+    for (const kept of [
+      "contract_not_confirmed",
+      text.code("contract_not_confirmed"),
+      text.code("property_limit"),
+      "40000",
+      "40 000",
+    ])
+      expect(document.body.textContent).not.toContain(kept);
   });
 
   it("refreshes while the agents work and then stops", async () => {
@@ -356,6 +375,9 @@ describe("expert review", () => {
 
   it("shows every finding with its evidence, the gravest risk first", async () => {
     await review();
+    // An analysis made before the limit for damage to property existed has no such row, and no empty amount.
+    expect(screen.queryByText(text.code("property_limit"))).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("NaN");
     for (const shown of [
       "Dayanmış avtomobil zədələnib.",
       "12.05.2026",
@@ -375,6 +397,86 @@ describe("expert review", () => {
     expect(first).toHaveTextContent(text.code("inconsistent_amounts"));
     expect(second).toHaveTextContent(text.code("contract_not_verified"));
     expect(screen.getAllByText(text.code("missing_documents"))).toHaveLength(1);
+  });
+
+  it("shows the limit for damage to property beside the limit of the contract", async () => {
+    await review(
+      {},
+      {
+        ...CLAIM,
+        coverage: {
+          ...CLAIM.coverage!,
+          status: "undetermined",
+          reasons: ["event_outside_recorded_period", "contract_differs_from_record"],
+          contract: "insurer_system",
+          terms: { ...CLAIM.coverage!.terms, property_limit: "40000" },
+        },
+      },
+    );
+    const coverage = screen
+      .getByRole("heading", { name: text.details.coverage })
+      .closest("section")!;
+    for (const shown of [
+      text.code("event_outside_recorded_period"),
+      text.code("contract_differs_from_record"),
+      text.code("property_limit"),
+      "40 000,00 AZN",
+      "5 000,00 AZN",
+    ])
+      expect(within(coverage).getByText(shown)).toBeInTheDocument();
+  });
+
+  it("shows what the model read in the text apart, as unverified", async () => {
+    await review(
+      {},
+      {
+        ...CLAIM,
+        coverage: {
+          ...CLAIM.coverage!,
+          contract: "insurer_system",
+          terms: { ...CLAIM.coverage!.terms, limit: null },
+          unverified: { start: null, end: null, limit: "7000", deductible: "100", currency: "AZN" },
+        },
+      },
+    );
+    const coverage = screen
+      .getByRole("heading", { name: text.details.coverage })
+      .closest("section")!;
+    for (const shown of [text.details.unverified, "7 000,00 AZN", "100,00 AZN"])
+      expect(within(coverage).getByText(shown)).toBeInTheDocument();
+  });
+
+  it("leaves that part out when nothing was read in the text", async () => {
+    await review({}, CLAIM);
+    expect(screen.queryByText(text.details.unverified)).not.toBeInTheDocument();
+  });
+
+  it("names every new reason in words", () => {
+    for (const code of [
+      "policy_not_found",
+      "contract_not_confirmed",
+      "contract_differs_from_record",
+      "start_differs_from_record",
+      "end_differs_from_record",
+      "deductible_differs_from_record",
+      "event_outside_recorded_period",
+      "claim_exceeds_property_limit",
+      "claim_exceeds_unverified_limit",
+      "event_date_not_confirmed",
+      "contract_for_unknown_policy",
+      "property_limit",
+    ])
+      expect(text.code(code)).not.toBe(code);
+    // What the claimant reads says nothing of the insurer's system, and the two limits are told apart.
+    expect(text.code("contract_not_confirmed")).toBe("Müqavilə hələ təsdiqlənməyib");
+    expect(text.code("contract_not_confirmed")).not.toBe(text.code("policy_not_found"));
+    expect(text.code("claim_exceeds_property_limit")).not.toBe(text.code("claim_exceeds_limit"));
+    // The limit for property is no verdict: the label hands the question to the expert.
+    expect(text.code("claim_exceeds_property_limit")).toContain("ekspert");
+    // Each differing term has words of its own.
+    expect(text.code("start_differs_from_record")).toContain("Başlanğıc");
+    expect(text.code("end_differs_from_record")).toContain("Bitmə");
+    expect(text.code("deductible_differs_from_record")).toContain("Azadolma");
   });
 
   it("accepts the recommendation only after it was chosen", async () => {

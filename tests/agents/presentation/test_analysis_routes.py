@@ -1,5 +1,6 @@
 """The claim analysis routes with storage in memory."""
 
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -15,10 +16,11 @@ from App.modules.agents.application.use_cases.get_analysis import GetAnalysis
 from App.modules.agents.application.use_cases.run_analysis import RunAnalysis
 from App.modules.agents.domain.events import Delivery
 from App.modules.agents.presentation.routes import AnalysisRoutes
-from tests.agents.support import CLAIM, FakeModel, MemoryAnalyses, deliver, make_team, make_workflow, replies
+from tests.agents.support import CLAIM, FakeModel, FakeTools, MemoryAnalyses, deliver, make_team, make_workflow, replies
 
 
-BODY = {"description": CLAIM.description, "policy_text": CLAIM.policy_text, "language": "en",
+# The number is the one the stand-in for the insurer's system knows: only the period of its record leads to an approval.
+BODY = {"description": CLAIM.description, "policy_text": CLAIM.policy_text, "policy_number": CLAIM.policy_number, "language": "en",
         "documents": [{"name": item.name, "text": item.text} for item in CLAIM.documents]}
 ACCOUNTS = {"owner": False, "stranger": False, "expert": True, "second": True}
 MISSING = "0" * 32
@@ -28,9 +30,9 @@ class RouteCase(unittest.TestCase):
     def setUp(self):
         self.start_application()
 
-    def start_application(self, model=None):
+    def start_application(self, model=None, tools=None):
         self.repository = MemoryAnalyses()
-        self.workflow = make_workflow(make_team(model or FakeModel()))
+        self.workflow = make_workflow(make_team(model or FakeModel(), tools=tools))
         self.handlers = {"claim.submitted": RunAnalysis(self.repository, self.workflow),
                          "review.recorded": FinishDecision(self.repository, self.workflow)}
         routes = AnalysisRoutes(AnalyzeClaim(self.repository), GetAnalysis(self.repository), ApproveDecision(self.repository),
@@ -159,6 +161,32 @@ class AnalysisRouteTests(RouteCase):
             self.assertEqual((shown["risks"], shown["recommendation"], shown["review"], shown["steps"]), (None, None, None, []))
         self.assertEqual(self.get(analysis, "owner").json()["decision"]["outcome"], "approve")
         self.assertTrue(self.get(analysis).json()["risks"]["risks"])
+
+    def test_only_the_expert_is_told_that_the_insurer_does_not_know_the_policy_number(self):
+        """The claim names a number and encloses a contract. The insurer has no contract with that number."""
+        model = FakeModel()
+        self.start_application(model, FakeTools(get_policy={"policy_number": "P-7", "found": False}, find_related_claims={"claims": []}))
+        analysis = self.submit(policy_number="P-7")
+        # The submitter reads what the model writes about the law, so no model may be given the exact reason.
+        self.assertEqual(model.names, ["ClaimsOutput", "QuestionsOutput", "LegalOutput", "RisksOutput"])
+        self.assertNotIn("policy_not_found", json.dumps(model.requests))
+        expert = self.get(analysis).json()
+        self.assertEqual((expert["coverage"]["status"], expert["coverage"]["reasons"], expert["coverage"]["contract"]),
+                         ("undetermined", ["policy_not_found"], "none"))
+        self.assertEqual((expert["recommendation"]["outcome"], expert["recommendation"]["reasons"][0]), ("request_information", "policy_not_found"))
+        self.assertIn(("contract_for_unknown_policy", "high"), [(risk["kind"], risk["severity"]) for risk in expert["risks"]["risks"]])
+        self.assertEqual([step["status"] for step in expert["steps"]], ["completed"] * 4)
+        owner = self.get(analysis, "owner")
+        self.assertEqual(owner.json()["coverage"], {**expert["coverage"], "reasons": ["contract_not_confirmed"]})
+        # The list and the refused decision hold no reasons today. They are here in case that changes.
+        for response in (owner, self.client.get("/claims/analyses", headers={"X-User": "owner"}),
+                         self.decide(analysis, "owner", action="approve")):
+            self.assertNotIn("policy_not_found", response.text)
+            self.assertNotIn("contract_for_unknown_policy", response.text)
+        self.decide(analysis, action="approve")
+        decided = self.get(analysis, "owner")
+        self.assertEqual(decided.json()["decision"]["outcome"], "request_information")
+        self.assertNotIn("policy_not_found", decided.text)
 
     def test_lists(self):
         first, second = self.submit(), self.submit("stranger")

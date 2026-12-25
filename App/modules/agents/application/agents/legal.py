@@ -1,5 +1,6 @@
 """Legal Agent: what the indexed legislation says about the claim."""
 
+from App.modules.agents.application.access import for_submitter
 from App.modules.agents.application.agents.policy import event
 from App.modules.agents.application.agents.session import Session
 from App.modules.agents.application.outputs import LegalOutput, QuestionsOutput
@@ -32,8 +33,10 @@ class LegalAgent:
             raise ValueError("The facts of the claim are missing")
         language = state.submission.language
         insurance_type = state.coverage.insurance_type if state.coverage else None
+        # The submitter reads the questions and findings that the model writes from this, so it is given the reasons
+        # as the submitter reads them.
         case = {"event": event(state.facts), "insurance_type": insurance_type,
-                "coverage": list(state.coverage.reasons) if state.coverage else []}
+                "coverage": list(for_submitter(state.coverage.reasons)) if state.coverage else []}
         questions = tuple(session.ask(QUESTIONS, case, QuestionsOutput, language=language).questions)
         passages, excluded = self._passages(questions, insurance_type)
         if not passages:

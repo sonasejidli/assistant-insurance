@@ -4,7 +4,7 @@ from App.modules.agents.application.agents.session import Session, tool_result
 from App.modules.agents.application.outputs import ClaimDocuments, ClaimsOutput
 from App.modules.agents.application.ports import ToolGateway
 from App.modules.agents.domain.claim import ClaimFacts, Document, Submission, missing_information
-from App.modules.agents.domain.grounding import quoted, quotes_amount
+from App.modules.agents.domain.grounding import quoted, quotes_amount, quotes_date
 from App.modules.agents.domain.redaction import redact
 from App.modules.agents.domain.state import AnalysisState
 
@@ -24,8 +24,10 @@ class ClaimsAgent:
         documents = (*claim.documents, *retrieved)
         output = session.ask(TASK, claim_data(claim, documents), ClaimsOutput, language=claim.language)
         texts = claim_texts(claim, documents)
-        supported = {name: fact.value for name in ("event_type", "event_date", "notification_date")
-                     if (fact := getattr(output, name)) and quoted(fact.quote, texts)}
+        supported = {name: fact.value for name in ("event_date", "notification_date")
+                     if (fact := getattr(output, name)) and quotes_date(fact.quote, fact.value, texts)}
+        if output.event_type and quoted(output.event_type.quote, texts):
+            supported["event_type"] = output.event_type.value
         money = output.claimed_amount
         if money and quotes_amount(money.quote, money.value, texts):
             supported.update(claimed_amount=money.value, currency=money.currency)
@@ -43,7 +45,7 @@ class ClaimsAgent:
         if claim.claim_reference is None:
             return ()
         result = self.tools.call("claims", "get_claim_documents", {"claim_reference": claim.claim_reference})
-        return () if result is None else tuple(tool_result(ClaimDocuments, result).documents)
+        return () if result is None else tuple(tool_result("get_claim_documents", ClaimDocuments, result).documents)
 
 
 def claim_data(claim: Submission, documents: tuple[Document, ...]) -> dict:

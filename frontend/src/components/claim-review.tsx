@@ -110,6 +110,7 @@ function Risks({ risks }: { risks: Risk[] | undefined }) {
 
 function Coverage({ coverage }: { coverage: ClaimDetails["coverage"] }) {
   const terms = coverage?.terms;
+  const read = coverage?.unverified;
   return (
     <Section title={copy.coverage}>
       {coverage && terms && (
@@ -142,10 +143,30 @@ function Coverage({ coverage }: { coverage: ClaimDetails["coverage"] }) {
                   `${formatDay(terms.start ?? "?")} – ${formatDay(terms.end ?? "?")}`,
               ],
               [text.code("limit"), formatAmount({ ...terms, amount: terms.limit })],
+              [
+                text.code("property_limit"),
+                formatAmount({ ...terms, amount: terms.property_limit ?? null }),
+              ],
               [text.code("deductible"), formatAmount({ ...terms, amount: terms.deductible })],
               [copy.unsupported, labels(coverage.unsupported).join(", ")],
             ]}
           />
+          {read && (read.start || read.end || read.limit || read.deductible) && (
+            <>
+              <h3>{copy.unverified}</h3>
+              <Facts
+                items={[
+                  [
+                    copy.period,
+                    (read.start || read.end) &&
+                      `${formatDay(read.start ?? "?")} – ${formatDay(read.end ?? "?")}`,
+                  ],
+                  [text.code("limit"), formatAmount({ ...read, amount: read.limit })],
+                  [text.code("deductible"), formatAmount({ ...read, amount: read.deductible })],
+                ]}
+              />
+            </>
+          )}
         </>
       )}
     </Section>
