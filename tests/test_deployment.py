@@ -3,8 +3,10 @@
 They are read as text and data. Nothing is started here: scripts/smoke_test.py does that.
 """
 
+import importlib.util
 from pathlib import Path
 import re
+import sys
 import unittest
 from unittest.mock import patch
 import os
@@ -79,6 +81,21 @@ class GatewayTests(unittest.TestCase):
         # Only one layer may try again. The other layers pass the answer on as it is.
         self.assertIn("proxy_next_upstream off;", frontend)
         self.assertIn("proxy_next_upstream off;", kubernetes)
+
+    def test_the_gateway_opens_a_new_connection_to_the_api_for_every_request(self):
+        """On a connection that was kept open, one POST in 11,385 was answered 502 while a container was replaced.
+        The line has to be there: without it nginx keeps connections open (since 1.29.7). scripts/smoke_test.py
+        counts the open connections of a running gateway."""
+        upstream = re.search(r"upstream api \{([^}]+)\}", directives("deploy/nginx/gateway.conf"))
+        self.assertIsNotNone(upstream)
+        self.assertEqual(re.findall(r"keepalive\s+(\S+);", upstream.group(1)), ["0"])
+
+    def test_the_gateway_looks_the_api_up_again_soon_after_a_lookup_failed(self):
+        """After a restore every API container is new. With the default of 30 seconds the gateway answered 502 with the
+        old addresses although the containers were ready. scripts/smoke_test.py measures how long it takes."""
+        upstream = re.search(r"upstream api \{([^}]+)\}", directives("deploy/nginx/gateway.conf"))
+        self.assertIsNotNone(upstream)
+        self.assertEqual(re.findall(r"resolver_timeout\s+(\S+);", upstream.group(1)), ["5s"])
 
     def test_the_request_id_of_the_browser_reaches_the_api_unchanged(self):
         """The page sends an id with every question and shows no answer that comes back with another one."""
@@ -211,6 +228,40 @@ class ComposeTests(unittest.TestCase):
         for name, service in compose("deploy/compose/smoke.yml")["services"].items():
             with self.subTest(service=name):
                 self.assertNotIn("env_file", service)
+
+    def test_the_smoke_test_indexes_a_few_invented_texts(self):
+        """Encoding the documents of the image took longer than the 30 minutes that one command of the test may take."""
+        services = compose("deploy/compose/smoke.yml")["services"]
+        for name in ("api", "worker"):  # the command that builds the index runs as the service "api"
+            with self.subTest(service=name):
+                self.assertEqual(services[name]["environment"]["INDEX_TEXT_DIR"], "/smoke/index")
+                self.assertIn("./tests/smoke/index:/smoke/index:ro", services[name]["volumes"])
+        texts = sorted((ROOT / "tests/smoke/index").iterdir())
+        self.assertTrue(texts)
+        self.assertEqual({path.suffix for path in texts}, {".txt"})
+        self.assertLess(sum(path.stat().st_size for path in texts), 20_000)
+        for path in texts:
+            self.assertIn("Bu mətn uydurmadır", path.read_text(encoding="utf-8"), path.name)
+        # The searches of the test have to find something: its question is answered by one of the texts.
+        question = re.search(r'^QUESTION = "(.+)"$', text("scripts/smoke_test.py"), re.MULTILINE)
+        self.assertIsNotNone(question)
+        words = {word.strip("?,.").casefold() for word in question.group(1).split()}
+        self.assertTrue(any(len(words & {word.strip("?,.:").casefold() for word in path.read_text(encoding="utf-8").split()}) >= 5
+                            for path in texts))
+
+    def test_a_command_of_the_smoke_test_that_takes_too_long_is_a_failed_check(self):
+        """Not a crash: the run of 25 December 2026 ended with a traceback and without one result."""
+        spec = importlib.util.spec_from_file_location("smoke_test", ROOT / "scripts/smoke_test.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        with self.assertRaises(smoke.Failed) as failed:
+            smoke.finished([sys.executable, "-c", "import time; time.sleep(30)", "-p", smoke.PROJECT, "-f", "smoke.yml"], 0.5)
+        message = str(failed.exception)
+        self.assertTrue(message.startswith("Not finished after 0.5 s and stopped: "), message)
+        self.assertTrue(message.endswith("-c import time; time.sleep(30)"), message)  # without the words every command has
+        self.assertEqual(smoke.finished([sys.executable, "-c", "print('done')"], 30).stdout.strip(), "done")
+        # Every command of Compose goes through it.
+        self.assertEqual(text("scripts/smoke_test.py").count("done = finished(command, "), 2)
 
     def test_telemetry_is_off_unless_the_overlay_is_used(self):
         self.assertNotIn("OTEL_EXPORTER_OTLP_ENDPOINT", text("docker-compose.yml"))

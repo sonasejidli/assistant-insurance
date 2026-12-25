@@ -94,10 +94,10 @@ All settings come from the environment. None is in an image. The README lists th
 docker compose --env-file App/.env --profile agents up -d --scale api=3 --scale worker=4 --scale relay=2
 ```
 
-- **API.** The gateway looks the service name up every five seconds, so added and removed containers are noticed without a restart. It leaves a container alone for ten seconds after two failures.
+- **API.** The gateway looks the service name up every five seconds, so added and removed containers are noticed without a restart. After every API container was away at once (a restore, for example), it can answer 502 for a few seconds more, until its next lookup: ask `/readyz` through the gateway before you let requests in. It leaves a container alone for ten seconds after two failures.
 - **Workers.** A worker runs `AGENT_WORKERS` analyses at a time (default 2) and holds `EVENT_PREFETCH` events. To scale the two queues separately, run two groups of workers with `WORKER_QUEUES=analysis` and `WORKER_QUEUES=finalization`; the Kubernetes files do. An analysis waits for a language model most of the time, so scale by the length of `claims.analysis`, not by CPU.
 - **Relay.** One is enough for throughput. A second one is there so that events keep flowing while one is replaced.
-- **Gateway.** A request that changes something is never sent twice. nginx repeats a request on another container only when the first could not be reached or answered 502 or 503, and never a `POST` that was already sent. The frontend's nginx and the Kubernetes frontend repeat nothing.
+- **Gateway.** It opens a new connection to the API for every request (`keepalive 0`). On a connection that was kept open, a `POST` could leave at the moment the API closed it and was answered 502. A request that changes something is never sent twice. nginx repeats a request on another container only when the first could not be reached or answered 502 or 503, and never a `POST` that was already sent. The frontend's nginx and the Kubernetes frontend repeat nothing.
 
 ### What one container needs
 
@@ -383,7 +383,7 @@ Run of 19 December 2026 with `--with replication,observability`: **44 checks pas
 | Monitoring | 11 of 11 expected metrics in Prometheus, 2536 of 2547 searches counted as cache hits, 14 alert rules loaded, one trace from the request to the worker's model calls |
 | Privacy | No text of a claim, password or secret in the traces or in 24,555 log lines of all containers. A word sent in a query string is in no log; all 8,337 request lines of the API name a route and nothing else |
 
-The whole run takes 25 to 40 minutes, most of it for building the search index. The stand-in answers every model call after one second, so the times say nothing about a real model. The database of the test is small (30 kB as a copy): the times of a copy and a restore say that the steps work, not how long they take with real data.
+The run builds its search index from the few short invented texts in `tests/smoke/index`, not from the documents in the image: encoding those took a CI runner 21 minutes in one run and more than the 30 minutes that one command of the test may take in another. With the invented texts the index took 13 seconds and the whole run 7 minutes on a developer's computer. A command that takes longer than its limit is a failed check that names the command. The numbers in the table above are from an earlier run with the documents of the image. The stand-in answers every model call after one second, so the times say nothing about a real model. The database of the test is small (30 kB as a copy): the times of a copy and a restore say that the steps work, not how long they take with real data.
 
 ### Load test
 

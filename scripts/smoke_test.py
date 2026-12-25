@@ -5,7 +5,8 @@
     python scripts/smoke_test.py --with replication,observability --report smoke.json --keep
 
 It runs two API containers, two workers and two relays behind the gateway as the Compose project "ia-smoke", with its
-own volumes and ports, so an installation that runs on the same computer is not touched. All data is invented, and
+own volumes and ports, so an installation that runs on the same computer is not touched. All data is invented:
+the search index is built from the few short texts in tests/smoke/index, not from the documents in the image, and
 tests/smoke/model_stub.py answers in place of the model provider. Needs Docker with Compose and nothing but Python.
 """
 
@@ -71,8 +72,7 @@ class Stack:
     def compose(self, *arguments, check=True, timeout=1800):
         command = ["docker", "compose", "-p", PROJECT, *(part for name in self.files for part in ("-f", name)),
                    "--profile", "agents", *arguments]
-        done = subprocess.run(command, cwd=ROOT, env={**os.environ, **self.environment}, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=timeout)
+        done = finished(command, timeout, cwd=ROOT, env={**os.environ, **self.environment})
         if check and done.returncode:
             raise Failed(f"docker compose {' '.join(arguments[:4])} failed:\n{done.stderr[-2000:]}")
         return done.stdout
@@ -81,8 +81,7 @@ class Stack:
         """A command that may fail: its exit code and everything it wrote."""
         command = ["docker", "compose", "-p", PROJECT, *(part for name in self.files for part in ("-f", name)),
                    "--profile", "agents", *arguments]
-        done = subprocess.run(command, cwd=ROOT, env={**os.environ, **self.environment}, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=1800)
+        done = finished(command, 1800, cwd=ROOT, env={**os.environ, **self.environment})
         return done.returncode, done.stdout + done.stderr
 
     def up(self, *services):
@@ -108,6 +107,13 @@ class Stack:
         return [found.groupdict() for line in self.compose("logs", "--no-log-prefix", "gateway").splitlines()
                 if (found := LINE.search(line))]
 
+    def kept_open(self):
+        """The connections from the gateway to an API container that are open at this moment."""
+        gateway = self.containers("gateway")[0]
+        lines = [line.split() for line in docker("exec", gateway, "netstat", "-tn").splitlines() if "ESTABLISHED" in line]
+        # Proto, Recv-Q, Send-Q, local address, foreign address, state. The check of its own health asks 127.0.0.1.
+        return [line[4] for line in lines if line[4].endswith(":8000") and not line[4].startswith("127.")]
+
     def queues(self):
         rows = self.compose("exec", "-T", "rabbitmq", "rabbitmqctl", "-q", "--no-table-headers", "list_queues", "name",
                             "messages").splitlines()
@@ -119,6 +125,17 @@ def earlier(service, variable):
     done = subprocess.run(["docker", "inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", f"{PROJECT}-{service}-1"],
                           capture_output=True, text=True)
     return next((line.split("=", 1)[1] for line in done.stdout.splitlines() if line.startswith(variable + "=")), None)
+
+
+def finished(command, timeout, **settings):
+    """Run a command to its end. One that takes longer is a failed check that names the command, not a crash of this
+    script: a crash writes no result, and next to a pull request nothing would say what happened."""
+    try:
+        return subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout,
+                              **settings)
+    except subprocess.TimeoutExpired:
+        words = [word for word in command if word not in {"-p", PROJECT, "-f", "--profile", "agents"} and not word.endswith(".yml")]
+        raise Failed(f"Not finished after {timeout} s and stopped: {' '.join(words)[:300]}") from None
 
 
 def docker(*arguments):
@@ -303,6 +320,11 @@ class SmokeTest:
         upstreams = {line["upstream"] for line in self.new_log() if line["path"] == "/readyz"}
         self.check("the gateway spreads requests over both API containers", answers == [200] * 40 and len(upstreams) == 2,
                    f"{len(upstreams)} containers answered 40 requests")
+        time.sleep(1)
+        open_now = self.stack.kept_open()
+        self.numbers["gateway_connections_kept_open"] = len(open_now)
+        self.check("the gateway keeps no connection to the API open between requests", not open_now,
+                   f"{len(open_now)} open after 40 requests")
         # The page sends an id with every question and shows no answer that comes back with another id.
         # A greeting is answered without a language model.
         sent = f"smoke-{self.run_id}"
@@ -608,6 +630,14 @@ class SmokeTest:
         again = self.stack.compose("run", "--rm", "-T", "relay", "python", "-m", "App.worker", "republish")
         self.stack.up(*SCALED)
         self.numbers["restore_seconds"] = round(time.time() - started)
+        # Every API container was away, so the gateway has to look their addresses up again before it reaches one.
+        # What an operator does after a restore: ask until the gateway answers, for at most 30 seconds.
+        back, reached = time.time(), False
+        while not reached and time.time() - back < 30:
+            reached = Client(self.base)("GET", "/readyz")[0] == 200 or time.sleep(0.5) or False
+        self.numbers["gateway_after_restore_seconds"] = round(time.time() - back, 1)
+        self.check("the gateway reaches the API again within 30 s after all its containers were replaced", reached,
+                   f"waited {self.numbers['gateway_after_restore_seconds']} s")
 
         session = self.claimant("GET", "/auth/session")[0]
         gone = (late("GET", "/auth/session")[0], Client(self.base)("POST", "/auth/login", {
