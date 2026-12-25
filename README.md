@@ -39,12 +39,12 @@ Right: the stand-in server `tests/agents/demo_insurer/server.py` answers `get_po
 - **Legal questions** (`rag` module): BM25, vector search in Qdrant, rank fusion and a cross-encoder reranker, in a LangGraph workflow. Answers name the law, article and clause where the index knows them, and one whose source labels match no retrieved passage is rejected.
 - **Claim analysis** (`agents` module): four agents in a LangGraph workflow. Code checks every quote, computes the recommendation, pauses for the expert and records the decision. Off by default.
 - **Events and workers**: an outbox table in PostgreSQL, a relay, RabbitMQ queues with retries and dead letters, a worker on which a repeated event changes nothing, and a circuit breaker.
-- **Insurer's system** (MCP): a client through which each agent may call only the tools listed for it, and a stand-in server with invented data for the tests.
+- **Insurer's system** (MCP): a client through which each agent may call only the tools listed for it, a stand-in server with invented data for the tests, and a check of the client with the protocol's conformance tests: 6 of 6 runs passed, by hand.
 - **Accounts and web interface**: sign-up, sign-in and a reviewer right. A React interface with a chat whose citations open the indexed passage, and claims screens in Azerbaijani.
 - **Operation**: Docker Compose, an Nginx gateway before several API containers, several workers and relays, a read replica, backups, OpenTelemetry, 14 alert rules and Kubernetes manifests.
-- **Tests**: 855 backend and 61 frontend tests, a test that enforces the module boundaries, Pyright, an image scan and a smoke test, all green in GitHub Actions.
+- **Tests**: 879 backend and 61 frontend tests, a test that enforces the module boundaries, Pyright, an image scan and a smoke test, all green in GitHub Actions.
 
-**Not done, or not known:** how often an answer is right, as no label of the real questions has an expert's approval · a cited passage is proved to exist, not to support the sentence · no real insurer's system, only invented data · the claim form has no policy number and no file upload, so its claims all go to the expert · never run on a cluster · email addresses are not verified · the MCP conformance check (pull request #7) is not merged · no test calls a real model · DeepEval left no result, and RAGAS is not implemented.
+**Not done, or not known:** how often an answer is right, as no label of the real questions has an expert's approval · a cited passage is proved to exist, not to support the sentence · no real insurer's system, only invented data · the claim form has no policy number and no file upload, so its claims all go to the expert · never run on a cluster · email addresses are not verified · no test calls a real model · DeepEval left no result, and RAGAS is not implemented.
 
 ## The AI agents: current state
 

@@ -68,7 +68,7 @@ The replica overlay changes the start command of the primary (`pg_hba.conf` and 
 
 ### Settings
 
-All settings come from the environment. None is in an image. The README lists the earlier ones; these are new:
+All settings come from the environment. None is in an image. [Configuration](configuration.md#environment-variables) lists the earlier ones; these are new:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
@@ -356,8 +356,9 @@ Read this before switching content on: masking by pattern does not recognize nam
 | Image build and Trivy scan (fixable HIGH and CRITICAL, secrets) | job `images` | CI, every push |
 | Smoke test | `python scripts/smoke_test.py --build --with replication,observability` | CI on pull requests and by hand |
 | Load test | see below | By hand |
+| MCP conformance of the connection to tool servers | `python scripts/mcp_conformance.py` | By hand |
 
-All four images are built here and scanned: the application, the frontend, the gateway and the one that makes the copies of the database. When Trivy fails because a base image got a fix, rebuild: each Dockerfile installs the system updates of the day. The gateway used to run the nginx image as it comes, which had nine fixable HIGH findings in busybox; built this way it has none. When it names a Python package, raise it in `App/requirements.lock` (README, "Updating dependencies").
+All four images are built here and scanned: the application, the frontend, the gateway and the one that makes the copies of the database. When Trivy fails because a base image got a fix, rebuild: each Dockerfile installs the system updates of the day. The gateway used to run the nginx image as it comes, which had nine fixable HIGH findings in busybox; built this way it has none. When it names a Python package, raise it in `App/requirements.lock` ([Configuration](configuration.md#updating-dependencies)).
 
 ### Smoke test
 
@@ -385,6 +386,30 @@ Run of 19 December 2026 with `--with replication,observability`: **44 checks pas
 | Privacy | No text of a claim, password or secret in the traces or in 24,555 log lines of all containers. A word sent in a query string is in no log; all 8,337 request lines of the API name a route and nothing else |
 
 The run builds its search index from the few short invented texts in `tests/smoke/index`, not from the documents in the image: encoding those took a CI runner 21 minutes in one run and more than the 30 minutes that one command of the test may take in another. With the invented texts the index took 13 seconds and the whole run 7 minutes on a developer's computer. A command that takes longer than its limit is a failed check that names the command. The numbers in the table above are from an earlier run with the documents of the image. The stand-in answers every model call after one second, so the times say nothing about a real model. The database of the test is small (30 kB as a copy): the times of a copy and a restore say that the steps work, not how long they take with real data.
+
+### MCP conformance
+
+`scripts/mcp_conformance.py` checks the connection that the agents open to an MCP server with the conformance tests of the protocol, [`@modelcontextprotocol/conformance`](https://github.com/modelcontextprotocol/conformance) in version 0.2.0. For every run that tool starts a test server on this computer and starts the script again as the client. The client connects with `connect()` of `App/modules/agents/infrastructure/mcp/gateway.py`, the function every tool call of the agents goes through. It needs Node.js with `npx` and the Python environment of the application, and takes between a quarter of a minute and two minutes, depending on the computer. The first run downloads the tool from the npm registry, so it needs access to the internet. No server of an insurer, no model and no key is used.
+
+```sh
+python scripts/mcp_conformance.py                          # all six runs
+python scripts/mcp_conformance.py --scenario tools_call --verbose
+```
+
+Run of 23 December 2026: **6 of 6 runs passed.**
+
+| Scenario | Protocol version | Checks passed | What it looks at |
+| --- | --- | --- | --- |
+| `initialize` | 2025-11-25 | 1 of 1 | The handshake that opens a connection |
+| `tools_call` | 2025-11-25 | 2 of 2 | A tool call after the handshake, and every message sent against the schema of the protocol |
+| `tools_call` | 2026-07-28 | 2 of 2 | The same call without a handshake, as the newest version works |
+| `request-metadata` | 2026-07-28 | 5 of 5 | The version header and the description of the client in every request, and the second try when the server refuses the first version |
+| `http-standard-headers` | 2026-07-28 | 3 of 3 | The `Mcp-Method` and `Mcp-Name` headers of a tool call and the `Mcp-Method` header of the request for the list of tools |
+| `json-schema-ref-no-deref` | 2026-07-28 | 1 of 1 | A reference to an address in the description of a tool is not fetched |
+
+The tool calls a run passed when no check failed, also when the client sent nothing and no check ran. The script therefore asks for the number of checks in the table and fails a run that has fewer. A run that gives no result within five minutes is stopped and counts as failed; the client gives up by itself after twenty seconds.
+
+The application is a client of MCP servers and has no MCP server of its own. The server tests of the tool (`npx @modelcontextprotocol/conformance server --url ...`) need the address of an MCP server and do not apply to the API: port 8000 has no `/mcp` route. The other client scenarios of the tool are not run. Four need a client written for them, which calls certain tools in a certain order or sends back what it received: `http-custom-headers`, `http-invalid-tool-headers`, `json-schema-2020-12-preservation` and `sep-2322-client-request-state`. The rest test what the application does not use: authorization flows, questions from the server to the user, resuming a stream and the skills extension. Also not covered by this check: a server started as a command (`command` in the servers file), the `Authorization` header, and what the gateway does with a reply. `tests/agents/infrastructure/test_mcp_gateway.py` covers those against servers of its own.
 
 ### Load test
 

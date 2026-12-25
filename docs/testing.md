@@ -14,8 +14,10 @@ Part of the [Insurance Assistant](../README.md). This page describes how to run 
 | Evaluation tools | `tests/evaluation_tools` | 70 |
 | Architecture rules: boundaries of modules and layers | `tests/test_architecture.py` | 18 |
 | Deployment files: Compose, gateway, pinned images, Kubernetes | `tests/test_deployment.py` | 37 |
+| The MCP conformance script: its client, how it judges a run, how it starts and stops the tool | `tests/test_mcp_conformance.py` | 24 |
 | Frontend components and screens | `frontend/src/test` | 61 |
 | Smoke test: the whole application with two of everything, while parts of it are killed | `scripts/smoke_test.py` | separate |
+| MCP conformance: the connection of the agents against the conformance tests of the protocol | `scripts/mcp_conformance.py` | separate |
 
 No test calls a model provider: the tests use prepared model replies. Tests that need PostgreSQL, RabbitMQ, Redis or Qdrant are skipped when their server is not given, and CI gives all of them.
 
@@ -77,19 +79,22 @@ python -m unittest tests.shared.test_postgres tests.agents.infrastructure.test_p
 docker compose -p ia-repl -f docker-compose.yml -f deploy/compose/replication.yml -f deploy/compose/replication.test.yml down --volumes
 ```
 
-`python scripts/smoke_test.py --build` starts the whole application a second time under the project name `ia-smoke` with two API containers, two workers and two relays, kills and restarts parts of it and checks that no request and no claim is lost. It uses invented data, a search index of a few short invented texts (`tests/smoke/index`) and a stand-in for the model provider. `scripts/load_test.js` is a k6 load test for that stack. [docs/operations.md](operations.md#checks) describes both.
+`python scripts/smoke_test.py --build` starts the whole application a second time under the project name `ia-smoke` with two API containers, two workers and two relays, kills and restarts parts of it and checks that no request and no claim is lost. It uses invented data, a search index of a few short invented texts (`tests/smoke/index`) and a stand-in for the model provider. `scripts/load_test.js` is a k6 load test for that stack. `python scripts/mcp_conformance.py` checks the connection of the agents to MCP servers with the conformance tests of the protocol. [docs/operations.md](operations.md#checks) describes all three.
 
 Tests that need a server carry the `@integration` marker from `tests/integration.py`. Without the server's variable they are skipped. CI sets `INTEGRATION_TESTS_REQUIRED=1`, which turns a missing or unreachable server into a failure.
 
 ## Results of the last run
 
-Run on 25 December 2026 on Windows 11, with Python 3.12, on the application code of this commit (commit `bc86cd3`; the commits after it changed only documentation). Only runs that were made are listed. No run called a model provider: the tests use prepared model replies.
+Run on 25 December 2026 on Windows 11, with Python 3.12, on the application code of this commit (commit `bc86cd3`; the commits after it changed documentation and added the MCP conformance script with its 24 tests, which the first three rows do not count). Only runs that were made are listed. No run called a model provider: the tests use prepared model replies.
 
 | Check | Command | Result |
 |---|---|---|
 | Backend tests in the application image, without network and without servers | `python -m unittest discover -s tests` | 855 tests, OK. 123 skipped because they need a server, 1 expected failure |
 | Backend tests with PostgreSQL 18, RabbitMQ 4.4.2, Redis 8 and Qdrant 1.18.0 | the same, with the four `*_TEST_URL` variables | 855 tests, OK. 8 skipped because they need a read replica, 1 expected failure |
 | Backend tests in GitHub Actions on `main` (commit `723223b`), with the four servers and a read replica | the same, in the job `backend` | 855 tests, OK. 4 skipped, 1 expected failure |
+| Backend tests with the 24 tests of the MCP conformance script, on Windows without servers | `python -m unittest discover -s tests` | 879 tests, OK. 124 skipped: 123 need a server and 1 needs Linux. 1 expected failure |
+| The same in GitHub Actions on the pull request that brought the script (commit `83dec8b`) | the same, in the job `backend` | 879 tests, OK. 4 skipped, 1 expected failure |
+| MCP conformance of the connection of the agents | `python scripts/mcp_conformance.py` | 6 of 6 runs passed, 14 of 14 checks |
 | Types of the backend | `pyright` 1.1.414 | 0 errors |
 | Frontend tests | `vitest run` | 61 tests in 6 files, passed |
 | Rules of claim analysis on 7,000 invented cases | a script outside the repository | see [Limitations](claims.md#limitations) |

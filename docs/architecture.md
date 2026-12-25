@@ -60,7 +60,7 @@ evaluation/          Benchmarks, reviews and answer scoring
 data/                Legal documents and source versions
 tests/               Tests, in one folder per module and layer
 deploy/              Gateway, read replica, backup, monitoring and smoke-test overlays for Compose, and Kubernetes manifests
-scripts/             Smoke test and load test of the running application
+scripts/             Smoke test and load test of the running application, conformance check of the MCP connection
 docs/operations.md   How to run, scale, fail over, update and monitor
 Dockerfile           Application image definition
 docker-compose.yml   Local container configuration
