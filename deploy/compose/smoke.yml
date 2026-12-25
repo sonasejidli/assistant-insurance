@@ -12,6 +12,9 @@ x-restricted: &restricted
     - ALL
   security_opt:
     - no-new-privileges:true
+  # A few short invented texts in place of the documents in the image (see INDEX_TEXT_DIR below).
+  volumes:
+    - ./tests/smoke/index:/smoke/index:ro
 
 x-settings: &settings
   AGENTS_ENABLED: "1"
@@ -20,6 +23,9 @@ x-settings: &settings
   OPENROUTER_API_BASE: http://model:8080/api/v1
   AGENT_LLM_MODEL: stand-in/model
   RAG_REQUIRE_PREPARED_INDEX: "1"
+  # The index is built from tests/smoke/index. Encoding the documents of the image takes a runner of CI 20 to 30
+  # minutes or more, and this test is about killing and replacing containers, not about what a search finds.
+  INDEX_TEXT_DIR: /smoke/index
   # Short waits, so that an event that has to be tried again does not take minutes.
   EVENT_RETRY_DELAYS_SECONDS: "2,5,10"
 

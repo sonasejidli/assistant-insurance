@@ -509,7 +509,7 @@ python -m unittest tests.shared.test_postgres tests.agents.infrastructure.test_p
 docker compose -p ia-repl -f docker-compose.yml -f deploy/compose/replication.yml -f deploy/compose/replication.test.yml down --volumes
 ```
 
-`python scripts/smoke_test.py --build` starts the whole application a second time under the project name `ia-smoke` with two API containers, two workers and two relays, kills and restarts parts of it and checks that no request and no claim is lost. It uses invented data and a stand-in for the model provider. `scripts/load_test.js` is a k6 load test for that stack. `python scripts/mcp_conformance.py` checks the connection of the agents to MCP servers with the conformance tests of the protocol. [docs/operations.md](docs/operations.md#checks) describes all three.
+`python scripts/smoke_test.py --build` starts the whole application a second time under the project name `ia-smoke` with two API containers, two workers and two relays, kills and restarts parts of it and checks that no request and no claim is lost. It uses invented data, a search index of a few short invented texts (`tests/smoke/index`) and a stand-in for the model provider. `scripts/load_test.js` is a k6 load test for that stack. `python scripts/mcp_conformance.py` checks the connection of the agents to MCP servers with the conformance tests of the protocol. [docs/operations.md](docs/operations.md#checks) describes all three.
 
 Tests that need a server carry the `@integration` marker from `tests/integration.py`. Without the server's variable they are skipped. CI sets `INTEGRATION_TESTS_REQUIRED=1`, which turns a missing or unreachable server into a failure.
 
