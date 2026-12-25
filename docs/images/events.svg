@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 300" width="1120" height="300" role="img" aria-label="The API saves a claim or a decision together with an event in one PostgreSQL transaction and answers 202. A relay reads the outbox and publishes the events to RabbitMQ. The queue claims.analysis gets claim.submitted and the queue claims.finalization gets review.recorded, and both deliver to the worker. The worker saves the new status, the next event and a receipt in one transaction. A failed attempt goes to retry queues that wait 10, 60 and 300 seconds, and after that to the dead letters.">
+<title>The API saves a claim or a decision together with an event in one PostgreSQL transaction and answers 202. A relay reads the outbox and publishes the events to RabbitMQ. The queue claims.analysis gets claim.submitted and the queue claims.finalization gets review.recorded, and both deliver to the worker. The worker saves the new status, the next event and a receipt in one transaction. A failed attempt goes to retry queues that wait 10, 60 and 300 seconds, and after that to the dead letters.</title>
+<style>
+text { font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; fill: #15242c; }
+.room { font-size: 19px; font-weight: 700; }
+.name { font-size: 14px; font-weight: 600; }
+.mono { font-family: Consolas, "Courier New", monospace; font-size: 11.5px; }
+.soft { fill: #50626c; }
+.on-door { fill: #ffffff; font-family: Consolas, "Courier New", monospace; font-size: 12px; font-weight: 600; }
+.building { fill: none; stroke: #15242c; stroke-width: 1.5; stroke-dasharray: 2 5; stroke-linecap: round; }
+.wall { fill: #ffffff; stroke: #15242c; stroke-width: 3; }
+.hall { fill: #dfe8fb; stroke: none; }
+.cell { fill: #edf1f2; stroke: none; }
+.outside { fill: #ffffff; stroke: #bccad0; stroke-width: 1.5; }
+.door { fill: #1d4ed0; }
+.wire { fill: none; stroke: #15242c; stroke-width: 1.5; }
+.pass { fill: none; stroke: #1d4ed0; stroke-width: 2; }
+.thin { fill: none; stroke: #50626c; stroke-width: 1.2; }
+</style>
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#15242c"/></marker>
+  <marker id="pass-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1d4ed0"/></marker>
+</defs>
+<rect width="1120" height="300" fill="#edf1f2"/>
+<rect class="outside" x="20" y="40" width="110" height="54"/>
+<text class="name" x="75" y="63" text-anchor="middle">API</text><text class="soft" x="75" y="82" text-anchor="middle">answers 202</text>
+<path class="wire" d="M130 67H236" marker-end="url(#arrow)"/><text x="183" y="58" text-anchor="middle">one transaction</text>
+<rect class="outside" x="240" y="40" width="170" height="54"/>
+<text class="name" x="325" y="63" text-anchor="middle">PostgreSQL</text><text class="soft" x="325" y="82" text-anchor="middle">analyses and outbox</text>
+<path class="wire" d="M410 67H476" marker-end="url(#arrow)"/><text x="443" y="58" text-anchor="middle">reads</text>
+<rect class="outside" x="480" y="40" width="140" height="54"/>
+<text class="name" x="550" y="63" text-anchor="middle">Relay</text><text class="soft" x="550" y="82" text-anchor="middle">waits for confirms</text>
+<path class="wire" d="M620 50H686" marker-end="url(#arrow)"/><text x="653" y="42" text-anchor="middle">publishes</text>
+
+<rect class="hall" x="690" y="20" width="234" height="192"/>
+<text class="name" x="702" y="43">RabbitMQ</text><text class="mono soft" x="912" y="43" text-anchor="end">claims.events</text>
+<rect class="outside" x="702" y="54" width="210" height="44"/>
+<text class="mono" x="712" y="72">claims.analysis</text><text class="soft" x="712" y="89">gets claim.submitted</text>
+<rect class="outside" x="702" y="106" width="210" height="44"/>
+<text class="mono" x="712" y="124">claims.finalization</text><text class="soft" x="712" y="141">gets review.recorded</text>
+<rect class="outside" x="702" y="158" width="210" height="44"/>
+<text class="name" x="712" y="176">Retry, then dead letters</text><text class="soft" x="712" y="193">waits of 10 s, 60 s, 300 s</text>
+
+<rect class="wall" x="980" y="62" width="125" height="80"/>
+<text class="name" x="1042" y="92" text-anchor="middle">Worker</text>
+<text class="soft" x="1042" y="110" text-anchor="middle">runs the agents,</text>
+<text class="soft" x="1042" y="126" text-anchor="middle">finishes decisions</text>
+<path class="wire" d="M912 76H976" marker-end="url(#arrow)"/>
+<path class="wire" d="M912 128H976" marker-end="url(#arrow)"/>
+<text x="952" y="106" text-anchor="middle">delivers</text>
+<path class="wire" d="M1010 142V180H916" marker-end="url(#arrow)"/>
+<text x="980" y="198" text-anchor="middle">failed attempt</text>
+<path class="wire" d="M1075 142V252H325V98" marker-end="url(#arrow)"/>
+<text x="700" y="244" text-anchor="middle">saves the new status, the next event and a receipt in one transaction</text>
+<text class="soft" x="560" y="284" text-anchor="middle">While the broker or the worker is away, events wait in the outbox or in the queue</text>
+</svg>
