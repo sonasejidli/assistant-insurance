@@ -2,6 +2,25 @@
 
 Part of the [Insurance Assistant](../README.md). This page describes how to run every kind of test and what the last runs gave.
 
+## Kinds of tests
+
+| Kind | Where | Tests |
+|---|---|---|
+| Search and answers: rules, use cases with prepared model replies, Qdrant, cache, routes | `tests/rag` | 354 |
+| Claim analysis: rules, agents with prepared model replies, graph, events, broker, routes | `tests/agents` | 301 |
+| of them: the agents against a stand-in MCP server of an insurer | `tests/agents/demo_insurer` | 22 |
+| Accounts | `tests/users` | 17 |
+| Database pool, telemetry and model tracing | `tests/shared` | 58 |
+| Evaluation tools | `tests/evaluation_tools` | 70 |
+| Architecture rules: boundaries of modules and layers | `tests/test_architecture.py` | 18 |
+| Deployment files: Compose, gateway, pinned images, Kubernetes | `tests/test_deployment.py` | 37 |
+| Frontend components and screens | `frontend/src/test` | 61 |
+| Smoke test: the whole application with two of everything, while parts of it are killed | `scripts/smoke_test.py` | separate |
+
+No test calls a model provider: the tests use prepared model replies. Tests that need PostgreSQL, RabbitMQ, Redis or Qdrant are skipped when their server is not given, and CI gives all of them.
+
+## How to run them
+
 For a small synthetic retrieval smoke evaluation with the configured embedding and reranking models, run `python evaluation/evaluate_rag.py`. Without a Qdrant server, set `QDRANT_MODE=memory` and `APP_ENV=development` first. It prints per-query rankings, mean recall@3 and MRR@3; `--k` changes the cutoff. The seven examples are synthetic and are not a representative legal benchmark, so these metrics do not establish production accuracy or factual grounding. The evaluation does not call the generation API. Build a reviewed, representative set of real queries and source passages to measure production quality.
 
 In a Python environment with the application's dependencies and PyTorch installed, run:
@@ -73,6 +92,6 @@ Run on 25 December 2026 on Windows 11, with Python 3.12, on the application code
 | Backend tests in GitHub Actions on `main` (commit `723223b`), with the four servers and a read replica | the same, in the job `backend` | 855 tests, OK. 4 skipped, 1 expected failure |
 | Types of the backend | `pyright` 1.1.414 | 0 errors |
 | Frontend tests | `vitest run` | 61 tests in 6 files, passed |
-| Rules of claim analysis on 7,000 invented cases | a script outside the repository | see [the README](../README.md#the-7000-case-comparison) |
+| Rules of claim analysis on 7,000 invented cases | a script outside the repository | see [Limitations](claims.md#limitations) |
 
 The expected failure is the known defect that [Limitations](claims.md#limitations) describes. Not run by hand for this commit: the tests of the read replica, `scripts/smoke_test.py`, the k6 load test, the retrieval evaluations and anything that needs a paid model. GitHub Actions ran the smoke test on the pull request that brought this code, and it passed.

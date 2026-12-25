@@ -2,6 +2,58 @@
 
 Part of the [Insurance Assistant](../README.md). This page describes the claim analysis: its routes, what each agent may use, the tools of an insurer's system (MCP), how the terms of a contract are read, the events and queues behind it, and what it cannot do.
 
+## How a claim travels
+
+1. **Submit.** A signed-in user sends a description, the documents as text and the contract with `POST /claims/analyses`, or through the form at `/claims`. The API answers 202 with an `id`.
+2. **Save.** The API writes the claim and the event `claim.submitted` to PostgreSQL in one transaction, so neither exists without the other.
+3. **Queue.** The relay publishes the event to RabbitMQ, and a worker takes it. A failed attempt is repeated after 10, 60 and 300 seconds, and agents that had finished do not run again.
+4. **Claims agent.** Extracts events, dates, amounts and missing documents. With a claim reference it fetches the documents of the claim through MCP.
+5. **Policy agent.** Reads the contract and, with a policy number, asks the insurer's system for the record of the policy.
+6. **Legal agent.** Searches the legal texts for the provisions that fit the claim.
+7. **Risk agent.** Looks for contradictions between the claim, the contract and the law, and for earlier claims of the policy.
+8. **Recommendation.** Code applies [the decision rule](#the-decision-rule): approve with an amount, deny, ask the claimant for information, or leave the case open for the expert.
+9. **Expert.** The workflow pauses with the status `awaiting_review`. A reviewer approves, edits or rejects with `POST /claims/analyses/{id}/decision`.
+10. **Decision.** The review and the event `review.recorded` are saved in one transaction, the worker lets the workflow finish, and the decision is recorded. Nothing is paid or sent.
+
+```mermaid
+flowchart TD
+    submit["1. Claim is submitted"] --> save["2. Claim and event are saved together"]
+    save --> queue["3. Event goes through RabbitMQ to a worker"]
+    queue --> claims["4. Claims agent: events, dates, amounts"]
+    claims --> policy["5. Policy agent: contract and insurer's record"]
+    policy --> legal["6. Legal agent: search in the legal texts"]
+    legal --> risk["7. Risk agent: contradictions, earlier claims"]
+    risk --> rule["8. Recommendation, computed in code"]
+    rule --> expert{"9. Expert: approve, edit or reject"}
+    expert --> decision["10. Decision is recorded"]
+```
+
+`GET /claims/analyses/{id}` shows the status, the findings, the sources, the recommendation and the decision at every step.
+
+## The decision rule
+
+**The text can stop an approval, but it can never give one by itself. A doubtful case goes to the expert.**
+
+- **Only the insurer's record approves.** The period, the deductible, the limit for property and the currency that decide come from the fields of the record that `get_policy` returns. Without a period in a record, no claim is found covered.
+- **The text only stops.** What the model reads in the contract (period, limit, deductible) is kept apart as unverified and shown to the expert. It never approves a claim and never sets an amount. An exclusion or a denying clause whose quote stands in the contract can still lead to a recommendation to deny.
+- **The model never has the last word.** Dates, limits and the recommendation are computed in code, and a decision exists only after the expert has made it.
+
+The recommendation is one of `approve`, `deny` and `request_information`, or none. With none, the expert gets the reasons:
+
+| Reason | When |
+|---|---|
+| `policy_period_unknown` | No insurer's record states the period of the contract |
+| `contract_differs_from_record` | The model read another period or deductible in the text than the record states |
+| `event_outside_recorded_period` | Only the period of the record leaves the event out. The record alone never denies |
+| `event_date_not_confirmed` | The quote of the date does not state that day |
+| `claim_exceeds_unverified_limit` | The text states a limit below the claimed amount, or in another currency |
+| `claim_exceeds_property_limit` | The claim is higher than the record's limit for property. The limit never cuts an amount by itself |
+| `currency_unclear` | The amount or its currency is missing, or differs from the currency of the record |
+| a risk of high severity, or a contradiction of medium severity that the model found | The texts contradict each other, so the amount or the date stays open |
+| `<agent>_agent_failed` | An agent failed after every attempt |
+
+`deny` follows from a contract that does not cover the event: an exclusion or a denying clause that is quoted from it, or a period that leaves the event out by the days of the record and by the days found in the text alike. `request_information` follows from missing information or documents, or from a policy number that the insurer does not know. A recommendation to approve names the claimed amount. The deductible is never subtracted: the reason `deductible_not_subtracted` leaves it to the expert.
+
 ## Routes, agents and tools
 
 The `agents` module reads an insurance claim with four agents and prepares a recommendation. An expert decides. It is off unless `AGENTS_ENABLED=1`, and then adds these routes, which need a signed-in account:
@@ -184,10 +236,16 @@ This is a portfolio project. It shows an architecture and its tests, and it is n
 
 These rules were compared once on 7,000 invented cases with prepared model replies, many of them with a deliberate mistake of the model. No model was called. The script is not part of the repository.
 
-The table of the results, and what the wrong cases are, stand in [the README](../README.md#the-7000-case-comparison).
+| Record of the insurer | Cases | Wrongly approved | Approved with a wrong amount | Left to the expert | Claimant asked | Right |
+|---|---|---|---|---|---|---|
+| None, or without terms | 2,800 | 0 | 0 | 1,612 | 96 | 1,092 |
+| Terms agree with the contract | 1,400 | 0 | 37 | 445 | 20 | 898 |
+| Terms differ from the contract | 2,800 | 10 | 0 | 1,574 | 86 | 1,130 |
+
+The 10 wrong approvals are cases of a record that ends later than the contract, where the model did not report the period of the text. The 37 wrong amounts come from the amount and limit checks above. The price of these rules is the work of the expert: more than half of all cases are left to a person, also where the model read everything correctly.
 
 **Operation**
 
-- Questions and search need no login, and email addresses are not verified. See [Security and Privacy](../README.md#security-and-privacy).
+- Questions and search need no login, and email addresses are not verified. See [Security and privacy](configuration.md#security-and-privacy).
 - Claims, contracts and documents are sent to the model provider. Only patterns such as email addresses and card numbers are removed first.
 - The type check of the frontend (`tsc --noEmit`) reports 30 errors in `live-workspace.tsx`, `platform.tsx`, `assistant-api.ts` and `live-workspace.test.tsx`. CI runs the frontend tests, not the type check.

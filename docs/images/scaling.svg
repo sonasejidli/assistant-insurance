@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 430" width="1180" height="430" role="img" aria-label="The browser reaches the frontend nginx on port 8002, which hands API requests to the gateway nginx on port 8000. The gateway picks one of several API containers. API, relay, worker and the release jobs come from one image and keep no state. They read and write the stateful services: Qdrant, Redis, RabbitMQ and the PostgreSQL primary. Optional parts are a streaming read replica, a backup container that copies the database every 24 hours, and a collector that passes traces, metrics and logs to Jaeger and Prometheus.">
+<title>The browser reaches the frontend nginx on port 8002, which hands API requests to the gateway nginx on port 8000. The gateway picks one of several API containers. API, relay, worker and the release jobs come from one image and keep no state. They read and write the stateful services: Qdrant, Redis, RabbitMQ and the PostgreSQL primary. Optional parts are a streaming read replica, a backup container that copies the database every 24 hours, and a collector that passes traces, metrics and logs to Jaeger and Prometheus.</title>
+<style>
+text { font-family: "Segoe UI", Arial, sans-serif; font-size: 13px; fill: #15242c; }
+.room { font-size: 19px; font-weight: 700; }
+.name { font-size: 14px; font-weight: 600; }
+.mono { font-family: Consolas, "Courier New", monospace; font-size: 11.5px; }
+.soft { fill: #50626c; }
+.on-door { fill: #ffffff; font-family: Consolas, "Courier New", monospace; font-size: 12px; font-weight: 600; }
+.building { fill: none; stroke: #15242c; stroke-width: 1.5; stroke-dasharray: 2 5; stroke-linecap: round; }
+.wall { fill: #ffffff; stroke: #15242c; stroke-width: 3; }
+.hall { fill: #dfe8fb; stroke: none; }
+.cell { fill: #edf1f2; stroke: none; }
+.outside { fill: #ffffff; stroke: #bccad0; stroke-width: 1.5; }
+.door { fill: #1d4ed0; }
+.wire { fill: none; stroke: #15242c; stroke-width: 1.5; }
+.pass { fill: none; stroke: #1d4ed0; stroke-width: 2; }
+.thin { fill: none; stroke: #50626c; stroke-width: 1.2; }
+</style>
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="#15242c"/></marker>
+  <marker id="pass-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill="#1d4ed0"/></marker>
+</defs>
+<rect width="1180" height="430" fill="#edf1f2"/>
+<rect class="outside" x="20" y="68" width="80" height="50"/>
+<text class="name" x="60" y="98" text-anchor="middle">Browser</text>
+<rect class="outside" x="150" y="68" width="130" height="50"/>
+<text class="name" x="215" y="89" text-anchor="middle">Frontend</text><text class="soft" x="215" y="107" text-anchor="middle">nginx, port 8002</text>
+<text class="soft" x="215" y="138" text-anchor="middle">repeats no request</text>
+<rect class="outside" x="330" y="68" width="130" height="50"/>
+<text class="name" x="395" y="89" text-anchor="middle">Gateway</text><text class="soft" x="395" y="107" text-anchor="middle">nginx, port 8000</text>
+<text class="soft" x="395" y="138" text-anchor="middle">repeats no sent POST</text>
+<path class="wire" d="M100 93H146" marker-end="url(#arrow)"/>
+<path class="wire" d="M280 93H326" marker-end="url(#arrow)"/>
+
+<rect class="hall" x="500" y="20" width="200" height="384"/>
+<text class="name" x="514" y="43">One image</text><text class="soft" x="592" y="43">no state inside</text>
+<rect class="outside" x="526" y="60" width="160" height="50"/><rect class="outside" x="518" y="68" width="160" height="50"/>
+<path class="wire" d="M460 93H514" marker-end="url(#arrow)"/>
+<text class="name" x="598" y="89" text-anchor="middle">API</text><text class="soft" x="598" y="107" text-anchor="middle">answers requests</text>
+<rect class="outside" x="526" y="150" width="160" height="50"/><rect class="outside" x="518" y="158" width="160" height="50"/>
+<text class="name" x="598" y="179" text-anchor="middle">Relay</text><text class="soft" x="598" y="197" text-anchor="middle">publishes events</text>
+<rect class="outside" x="526" y="240" width="160" height="50"/><rect class="outside" x="518" y="248" width="160" height="50"/>
+<text class="name" x="598" y="269" text-anchor="middle">Worker</text><text class="soft" x="598" y="287" text-anchor="middle">runs the agents</text>
+<rect class="outside" x="518" y="338" width="160" height="50"/>
+<text class="name" x="598" y="359" text-anchor="middle">Release jobs</text><text class="soft" x="598" y="377" text-anchor="middle">migrate, prepare_index</text>
+
+<path class="wire" d="M700 183H796" marker-end="url(#arrow)"/>
+<text x="748" y="174" text-anchor="middle">read and write</text>
+
+<rect class="building" x="800" y="20" width="360" height="306"/>
+<text class="name" x="816" y="43">Stateful services</text><text class="soft" x="940" y="43">one of each in Compose</text>
+<rect class="outside" x="816" y="60" width="150" height="50"/>
+<text class="name" x="891" y="81" text-anchor="middle">Qdrant</text><text class="soft" x="891" y="99" text-anchor="middle">search index</text>
+<text class="soft" x="982" y="89">can be rebuilt from the texts</text>
+<rect class="outside" x="816" y="126" width="150" height="50"/>
+<text class="name" x="891" y="147" text-anchor="middle">Redis</text><text class="soft" x="891" y="165" text-anchor="middle">cache only</text>
+<text class="soft" x="982" y="155">search works without it</text>
+<rect class="outside" x="816" y="192" width="150" height="50"/>
+<text class="name" x="891" y="213" text-anchor="middle">RabbitMQ</text><text class="soft" x="891" y="231" text-anchor="middle">quorum queues</text>
+<text class="soft" x="982" y="221">events wait in the outbox</text>
+<rect class="outside" x="816" y="258" width="150" height="50"/>
+<text class="name" x="891" y="279" text-anchor="middle">PostgreSQL primary</text><text class="soft" x="891" y="297" text-anchor="middle">every write</text>
+<rect class="outside" x="1050" y="258" width="94" height="50" stroke-dasharray="4 4"/>
+<text class="name" x="1097" y="279" text-anchor="middle">Replica</text><text class="soft" x="1097" y="297" text-anchor="middle">lists only</text>
+<path class="wire" d="M966 283H1046" marker-end="url(#arrow)"/>
+<text x="1006" y="275" text-anchor="middle">streams</text>
+
+<rect class="outside" x="816" y="364" width="150" height="50" stroke-dasharray="4 4"/>
+<text class="name" x="891" y="385" text-anchor="middle">Backup</text><text class="soft" x="891" y="403" text-anchor="middle">keeps seven days</text>
+<path class="wire" d="M891 308V360" marker-end="url(#arrow)"/>
+<text x="901" y="350">a copy every 24 hours</text>
+
+<rect class="outside" x="330" y="248" width="130" height="50" stroke-dasharray="4 4"/>
+<text class="name" x="395" y="269" text-anchor="middle">Collector</text><text class="soft" x="395" y="287" text-anchor="middle">OpenTelemetry</text>
+<text class="soft" x="395" y="318" text-anchor="middle">traces, metrics, logs</text>
+<rect class="outside" x="120" y="248" width="160" height="50" stroke-dasharray="4 4"/>
+<text class="name" x="200" y="269" text-anchor="middle">Jaeger, Prometheus</text><text class="soft" x="200" y="287" text-anchor="middle">14 alert rules</text>
+<path class="wire" d="M500 273H464" marker-end="url(#arrow)" stroke-dasharray="3 4"/>
+<path class="wire" d="M330 273H284" marker-end="url(#arrow)" stroke-dasharray="3 4"/>
+<text class="soft" x="20" y="403">Dashed outline: optional, added with a Compose overlay</text>
+</svg>

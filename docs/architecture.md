@@ -2,6 +2,41 @@
 
 Part of the [Insurance Assistant](../README.md). This page describes how the backend is divided into modules and layers, and how it got there.
 
+## Overview
+
+One backend, built as a modular monolith with three modules. Claim analysis runs in the background, away from the request.
+
+![The modular monolith](images/modular-monolith.png)
+
+- The API saves a claim and an outbox event in one transaction and answers at once. The relay publishes the event, and a worker runs the agents.
+- The agents stop before the decision. An expert approves, edits or rejects the recommendation, and only then is a decision recorded.
+- The relay, the worker and RabbitMQ run only with the `agents` profile. Without it the application answers questions and searches as before.
+- Modules never import each other, and dependencies inside a module point inward (presentation and infrastructure, then application, then domain). `tests/test_architecture.py` fails when an import crosses a boundary.
+
+![How a claim is analyzed](images/claim-analysis.png)
+
+![How the work leaves the API](images/events.png)
+
+![Running several of each](images/scaling.png)
+
+The four diagrams are drawn in the SVG files beside the pictures in `docs/images`.
+
+## Technologies
+
+| Part | Used |
+|---|---|
+| Backend | Python 3.12, FastAPI, Pydantic, Uvicorn |
+| Agents and retrieval workflow | LangGraph, LangChain with OpenRouter, optional Google Gen AI SDK (Gemini) |
+| Search | Sentence Transformers (`intfloat/multilingual-e5-large`), a cross-encoder reranker (`BAAI/bge-reranker-v2-m3`), BM25 (`rank_bm25`), Qdrant 1.18 |
+| Data | PostgreSQL 18 with Alembic migrations and psycopg 3, Redis 8 |
+| Events | RabbitMQ 4.4 with pika, outbox table in PostgreSQL |
+| Insurer's system | MCP Python SDK (client) |
+| Frontend | React 19, TanStack Start and Router, Tailwind CSS 4, Vite, Vitest |
+| Operation | Docker Compose, Nginx 1.31 gateway, OpenTelemetry, Prometheus, Jaeger, optional Langfuse, Kubernetes manifests |
+| Quality | unittest, Pyright, GitHub Actions, Trivy image scan, k6 load test |
+
+Every Python package is pinned by version and hash in `App/requirements.lock`, and the images of the servers are pinned by digest.
+
 ## Project structure
 
 The backend is a modular monolith: one deployment, split into modules that each have their own layers.

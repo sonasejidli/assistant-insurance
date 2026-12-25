@@ -2,6 +2,18 @@
 
 Part of the [Insurance Assistant](../README.md). This page describes how questions are answered: the fields of the API, how passages are found and ranked, the index, the documents and the evaluation scripts.
 
+## Features
+
+- Browser interface and FastAPI endpoints.
+- LangGraph retrieval runs query preprocessing, BM25, multilingual vector search, reciprocal rank fusion, cross-encoder reranking, and context selection before answer generation.
+- Exact article lookup, insurance type/law/topic filters, and role-aware English/Azerbaijani query expansion.
+- Optional Langfuse tracing for search and answer generation.
+- Azerbaijani law-aware article and clause chunks, heuristic metadata, local cross-references, and separated editorial notes.
+- Answers with cited law, article, and clause where available, and warnings for certain provisions delegating details to an executive authority.
+- Selectable Azerbaijani, Russian, and English responses and topic prompts for exclusions, tariffs, claims, limits, rights and duties, comparisons, and scenarios.
+- Clickable citations open indexed passages in a modal, with a PDF-page link when the page can be identified.
+- Docker Compose setup with a health check.
+
 ## What an answer shows
 
 Only cited retrieved passages appear in `sources`. Citation labels are checked against retrieved passages, but this does not prove that the passages support every claim. Law names, numbers, articles, and clauses depend on heuristic extraction and may be absent or inaccurate. The executive-authority warning is also heuristic; it means the secondary regulation was not verified, not that an exhaustive search proved it absent.

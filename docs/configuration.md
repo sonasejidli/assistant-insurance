@@ -2,6 +2,78 @@
 
 Part of the [Insurance Assistant](../README.md). This page lists the settings that the README leaves out: the accounts database, the dependencies, scaling and the remaining variables. [operations.md](operations.md) is the guide for running the application.
 
+## Getting started
+
+### Requirements
+
+- Docker and Docker Compose.
+- An OpenRouter API key and a model available to your OpenRouter account.
+- Internet access to build the image and to generate answers through OpenRouter.
+
+### Start
+
+1. Create `App/.env` with the two variables that are always needed:
+
+   ```dotenv
+   OPENROUTER_API_KEY=
+   POSTGRES_PASSWORD=
+   ```
+
+2. From the project root, build the application, prepare the vector index and start:
+
+   ```sh
+   docker compose --env-file App/.env build
+   docker compose --env-file App/.env run --rm api python -m App.prepare_index
+   docker compose --env-file App/.env up -d
+   ```
+
+   The first build downloads Python dependencies and the models. Preparing the first index encodes every document and can take about 20 minutes on a CPU. Later runs reuse it.
+
+3. Open `http://127.0.0.1:8002/` for the frontend. The previous interface remains at `http://localhost:8000/`, with interactive API documentation at `http://localhost:8000/docs` and readiness at `http://localhost:8000/health`. Startup loads the model and checks the index, which takes about 30 seconds; the frontend reports errors until the backend is ready.
+
+To inspect logs or stop the application:
+
+```sh
+docker compose --env-file App/.env logs -f api
+docker compose --env-file App/.env down
+```
+
+### Switch claim analysis on
+
+1. Add `AGENTS_ENABLED=1` and a value for `RABBITMQ_PASSWORD` to `App/.env`.
+2. Start the application with the `agents` profile, which adds RabbitMQ, the relay and the worker:
+
+   ```sh
+   docker compose --env-file App/.env --profile agents up -d
+   ```
+
+3. Sign up in the frontend, then let that account review claims:
+
+   ```sh
+   docker compose --env-file App/.env run --rm api python -m App.migrate --grant-reviewer expert@example.com
+   ```
+
+4. Open `http://127.0.0.1:8002/claims`, submit an invented claim and decide on it with the reviewer's account.
+
+Without an MCP server no claim can be recommended for approval, so every claim goes to the expert. [docs/claims.md](claims.md) describes how to connect a server.
+
+## Environment variables
+
+Settings are read from `App/.env`, which Git ignores. Write the values without quotes and never commit them.
+
+| Variable | Needed | Meaning |
+|---|---|---|
+| `OPENROUTER_API_KEY` | always | Key of the model provider, for answers and for the agents |
+| `POSTGRES_PASSWORD` | always | Password of the database that Compose creates. Letters and digits |
+| `LLM_MODEL`, `EMBED_MODEL`, `RERANK_MODEL` | optional | The answer model, the embedding model and the reranker. Each has a default |
+| `AGENTS_ENABLED` | for claim analysis | `1` turns claim analysis on |
+| `RABBITMQ_PASSWORD` | for claim analysis | Password of the broker. Letters and digits |
+| `MCP_SERVERS_FILE` | optional | JSON file with the MCP servers of an insurer. The file names the variable that holds a token and holds no secret itself |
+| `LLM_GENERATION_PROVIDER`, `GEMINI_API_KEY` | optional | Answers by Gemini instead of OpenRouter |
+| `LANGFUSE_TRACING_ENABLED`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | optional | Tracing without the text of requests and answers |
+
+Compose sets the addresses of PostgreSQL, Redis, Qdrant and RabbitMQ by itself. Every other setting has a default and is listed in [docs/search.md](search.md), [docs/claims.md](claims.md) and [docs/configuration.md](configuration.md).
+
 ## Accounts database
 
 Accounts and sessions are stored in PostgreSQL. Compose starts it with a persistent `postgres-storage` volume and runs `python -m App.migrate` before the API, which brings the tables up to date. For a standalone API, set `DATABASE_URL` (for example `postgresql://user:password@host:5432/insurance`, with special characters in the password percent-encoded) and run that command yourself. The API does not start without `DATABASE_URL`. If the database is unreachable, sign-in and sign-up fail and questions keep working.
@@ -75,3 +147,13 @@ uv pip compile requirements.txt --upgrade --python-version 3.12 --python-platfor
 ```
 
 Use `--upgrade-package NAME` instead of `--upgrade` to change one package. A new version of torch, transformers, tokenizers or sentence-transformers needs a new index. Keep `qdrant-client` on the version of the Qdrant image in `docker-compose.yml` and `.github/workflows/regression.yml`. The images of PostgreSQL, Redis, Qdrant and RabbitMQ are pinned by digest in both files, and a test compares them.
+
+## Security and privacy
+
+- Keep `App/.env` and API keys private. The repository's `.gitignore` excludes environment files, but ignored files already tracked by Git remain tracked; check before pushing.
+- Questions and retrieved document excerpts are sent to OpenRouter for answer generation. Do not use sensitive documents unless that data sharing is appropriate.
+- Accounts exist, but questions, search and documents do not require signing in. Outside claim analysis, no role-based access control, administrative upload/re-index panel, audit log, or PII masking is implemented. Do not expose this service publicly or use it for sensitive information. Adding files and restarting the application remains a manual administrative operation.
+- Events, queues and the log lines of the worker and the relay hold ids, codes and error types, never text of a claim, an email address or the address of the broker. RabbitMQ's management pages are published on this computer only. Choose a strong `RABBITMQ_PASSWORD`.
+- Claim analysis sends the claim, the contract and the documents to OpenRouter. Email addresses, phone, card and account numbers, identity codes and number plates are removed first by pattern. Names, addresses and health details are not, so check that the provider may receive them. The full text is stored in PostgreSQL without a deletion period.
+- Feedback collection, a reviewed production golden-question dataset, and automated RAGAS evaluation are not implemented. Citation-label validation is not a factuality evaluation.
+- The example texts are test material. Review both the documents and generated answers before relying on them.
