@@ -4,6 +4,12 @@ Answers questions about Azerbaijani insurance law from local legal texts, with t
 
 **A portfolio project, not a real insurance system.** All claims, contracts, policies and insurer records are invented, and no answer is legal advice.
 
+## Demo
+
+<a href="docs/media/demo.mp4"><img src="docs/media/demo.webp" width="94%" alt="Recording of the chat: questions on insurance law, answers with their sources, a source opened as the indexed passage and as the page of the law"></a>
+
+The chat in 1 min 35 s, without sound: an answer names its sources, a source opens the indexed passage and the page of the law, and a question without enough evidence in the texts is not answered. Click the recording for the [video in full size](docs/media/demo.mp4).
+
 ## Architecture
 
 ### The modular monolith
