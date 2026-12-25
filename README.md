@@ -6,9 +6,9 @@ Answers questions about Azerbaijani insurance law from local legal texts, with t
 
 ## Demo
 
-<a href="docs/media/demo.mp4"><img src="docs/media/demo.webp" width="94%" alt="Recording of the chat: questions on insurance law, answers with their sources, a source opened as the indexed passage and as the page of the law"></a>
+<img src="docs/media/demo.webp" width="94%" alt="Recording of the chat: questions on insurance law, answers with their sources, a source opened as the indexed passage and as the page of the law">
 
-The chat in 1 min 35 s, without sound: an answer names its sources, a source opens the indexed passage and the page of the law, and a question without enough evidence in the texts is not answered. Click the recording for the [video in full size](docs/media/demo.mp4).
+The chat in 1 min 35 s, without sound: an answer names its sources, a source opens the indexed passage and the page of the law, and a question without enough evidence in the texts is not answered. To see it in full size, download [the video](docs/media/demo.mp4) (MP4, 4.5 MB).
 
 ## Architecture
 
