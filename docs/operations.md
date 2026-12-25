@@ -272,6 +272,7 @@ IMAGE_TAG=2026.12.1 docker compose --env-file App/.env --profile agents up -d --
 - **Database.** Leave it. Older code ignores added columns. There is no command that takes a migration back: each migration has a `downgrade` that Alembic can run, but nothing here calls it, and it was not tried. If a migration itself is wrong, fix it with a new migration.
 - **Index.** `prepare_index` builds a new collection next to the one in use and then switches an alias. The old collection stays until `prepare_index --cleanup --delete`, so do the cleanup only when the release has proven itself. The previous code finds its own index again because the name of a collection contains the fingerprint of its settings.
 - **Cache.** Keys contain the release and the index, so two releases never read each other's entries. Nothing has to be flushed.
+- **Claim analyses.** A release that reads the terms of the insurer's record (`get_policy` with `found`, `start`, `end`, `deductible`, `property_limit`) stores things that an older release does not know. The older release still loads and finishes such analyses, but it shows the reason `policy_not_found` to the submitter as it is, it drops `property_limit` when it saves a finding again and then recommends an amount without it, and it does not raise the risks `event_outside_recorded_period` and `contract_for_unknown_policy`. The same holds while old and new containers run side by side. The command of step 3 replaces the API and the workers at once, so that state lasts only as long as the restart. Where containers are replaced one after the other, as described above, do the API containers first and the workers after them. Before a roll back let the analyses that are running reach the review.
 
 ## Monitor
 
@@ -297,7 +298,7 @@ The request log of the web server itself (uvicorn) is switched off, because it w
 
 Lines about outgoing requests (`HTTP Request: POST http://qdrant:6333/...`) name the address that the application called. It puts nothing a person sent into those addresses, and keys travel in headers.
 
-**What traces, metrics and the JSON logs never hold:** the text of a question, a claim, a contract or an answer, e-mail addresses, the query string of a request, and the text of an exception (only its type). Spans name the route (`POST /claims/analyses`), not the address that was asked. The telemetry that the web framework would add by itself is switched off, because it records query strings and the values of refused requests.
+**What traces, metrics and the JSON logs never hold:** the text of a question, a claim, a contract or an answer, e-mail addresses, the query string of a request, and the text of an exception (only its type). When the reply of an MCP tool is refused, the log line `agent_tool_reply_refused` names the tool, the fields of the reply and the rules they broke (`end: date_not_iso`), never a value. Spans name the route (`POST /claims/analyses`), not the address that was asked. The telemetry that the web framework would add by itself is switched off, because it records query strings and the values of refused requests.
 
 ### Metrics and alerts
 
@@ -311,7 +312,7 @@ Lines about outgoing requests (`HTTP Request: POST http://qdrant:6333/...`) name
 | `search_cache_requests_total{outcome}` | `hit`, `miss`, `shared` and `uncacheable` searches |
 | `cache_failures_total` | Failed calls to Redis |
 | `llm_requests_total{module,outcome}`, `llm_request_duration_seconds` | Calls of language models |
-| `agents_tool_calls_total{tool,outcome}` | Calls of MCP tools |
+| `agents_tool_calls_total{tool,outcome}` | Calls of MCP tools. A reply that the server gave and the application refused for its form counts as `ok`; it shows in the log line `agent_tool_reply_refused` |
 | `rabbitmq_*` | The broker's own numbers, scraped from RabbitMQ |
 
 `deploy/observability/alerts.yml` holds the rules. Prometheus evaluates them; **nothing sends a notification yet**, because no Alertmanager is configured. The thresholds are starting values.
@@ -330,7 +331,7 @@ Lines about outgoing requests (`HTTP Request: POST http://qdrant:6333/...`) name
 | `CacheFailing` | Calls to Redis fail | Redis. Search still works |
 | `SearchCacheHitRatioLow` | Fewer than 10 % hits over 30 minutes with real traffic | Expected after a release; otherwise the TTL |
 | `ModelErrorRateHigh` | More than 20 % of the model calls fail | The provider, the key, the balance |
-| `ToolServerFailing` | Calls of an MCP tool fail | The tool server |
+| `ToolServerFailing` | Calls of an MCP tool fail. It does not fire for replies that are refused for their form | The tool server |
 
 ### Langfuse
 

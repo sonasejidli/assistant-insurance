@@ -55,6 +55,9 @@ def recommend(facts: ClaimFacts | None, coverage: Coverage | None, legal: LegalE
     notes = legal.warnings
     if coverage.status == "not_covered":
         return Recommendation("deny", (*coverage.reasons, *notes))
+    if "event_date" in facts.unsupported:
+        # The claim names a day that the code cannot read in its quote. Asking the claimant again would not help.
+        return Recommendation(None, ("event_date_not_confirmed", *notes))
     if missing := (*(f"missing_{name}" for name in facts.missing_information), *(("missing_documents",) if facts.missing_documents else ())):
         return Recommendation("request_information", (*missing, *notes))
     if coverage.contract == "none":
@@ -69,8 +72,14 @@ def recommend(facts: ClaimFacts | None, coverage: Coverage | None, legal: LegalE
     if facts.claimed_amount is None or facts.currency is None or (terms.currency or facts.currency) != facts.currency:
         return Recommendation(None, ("currency_unclear", *notes))
     amount, reasons = facts.claimed_amount, coverage.reasons
-    if terms.limit is not None and amount > terms.limit:
-        amount, reasons = terms.limit, (*reasons, "amount_reduced_to_limit")
+    if terms.property_limit is not None and facts.claimed_amount > terms.property_limit:
+        # This limit concerns damage to property only. Which part of the claim that is, nobody has established,
+        # so no amount is recommended and the expert applies the limit.
+        return Recommendation(None, (*reasons, "claim_exceeds_property_limit", *notes))
+    read = coverage.unverified
+    if read.limit is not None and (read.currency != facts.currency or amount > read.limit):
+        # Only the text states this limit and nothing confirms it, so the expert sets the amount.
+        return Recommendation(None, (*reasons, "claim_exceeds_unverified_limit", *notes))
     if terms.deductible:
         # Contracts differ on whether it comes off before or after the limit, so the expert applies it.
         reasons = (*reasons, "deductible_not_subtracted")

@@ -85,11 +85,21 @@ export interface ClaimDetails extends ClaimSummary {
       limit: string | null;
       deductible: string | null;
       currency: string | null;
+      /** From the insurer's system, for damage to property only. Absent in analyses made before it existed. */
+      property_limit?: string | null;
     };
     clause: string | null;
     exclusions: { quote: string; explanation: string }[];
     unsupported: string[];
     insurance_type?: string | null;
+    /** What the model read in the text of the contract. Nothing checks it and no rule uses it. */
+    unverified?: {
+      start: string | null;
+      end: string | null;
+      limit: string | null;
+      deductible: string | null;
+      currency: string | null;
+    };
   } | null;
   legal: {
     findings: { statement: string; quote: string; sources: LegalSource[] }[];
