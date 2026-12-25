@@ -1,0 +1,12 @@
+Nümunə mətn. Bu mətn uydurmadır və yalnız tətbiqin smoke testi üçün yazılıb. Heç bir qanunun, qaydanın və ya real sığorta müqaviləsinin mətni deyil.
+
+Maddə 1. Avtomobil sığortasının predmeti
+1.1. Nümunə avtomobil sığortası müqaviləsi avtomobilin toqquşma, yanğın və oğurluq nəticəsində zədələnməsi və ya itirilməsi ilə bağlı zərəri əhatə edir.
+1.2. Sığorta məbləği müqavilədə göstərilir və avtomobilin bazar dəyərindən çox ola bilməz.
+
+Maddə 2. İstisnalar
+2.1. Sürücü sərxoş vəziyyətdə olduqda dəymiş zərər ödənilmir.
+2.2. Avtomobilin təbii köhnəlməsi və texniki nasazlığı sığorta hadisəsi sayılmır.
+
+Maddə 3. Azadolma məbləği
+3.1. Hər sığorta hadisəsi üzrə azadolma məbləği müqavilədə göstərilir və ödənişdən çıxılır.

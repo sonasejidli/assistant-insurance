@@ -1,0 +1,13 @@
+Nümunə mətn. Bu mətn uydurmadır və yalnız tətbiqin smoke testi üçün yazılıb. Heç bir qanunun, qaydanın və ya real sığorta müqaviləsinin mətni deyil.
+
+Maddə 1. Əmlak sığortasının predmeti
+1.1. Nümunə əmlak sığortası müqaviləsi mənzilin yanğın, su basması və təbii fəlakət nəticəsində zədələnməsi ilə bağlı zərəri əhatə edir.
+1.2. Müqavilə bir il müddətinə bağlanır və sığorta haqqı ödənildiyi gündən qüvvəyə minir.
+
+Maddə 2. Sığortalının vəzifələri
+2.1. Sığortalı əmlakı qorumaq üçün ağlabatan tədbirlər görməlidir.
+2.2. Əmlakın ünvanı və ya təyinatı dəyişdikdə sığortalı bu barədə sığortaçıya on gün ərzində məlumat verməlidir.
+
+Maddə 3. Sığorta haqqı
+3.1. Sığorta haqqı birdəfəlik və ya hissə-hissə ödənilə bilər.
+3.2. Növbəti hissə vaxtında ödənilmədikdə sığortaçı sığortalıya xəbərdarlıq göndərir.
