@@ -38,7 +38,7 @@ docker compose --env-file App/.env up -d --build
 # First start, and after the texts or the models changed
 docker compose --env-file App/.env run --rm api python -m App.prepare_index
 
-# With claim analysis (AGENTS_ENABLED=1 and RABBITMQ_PASSWORD in App/.env)
+# With claim analysis (AGENTS_ENABLED=1, RABBITMQ_PASSWORD and a model name in LLM_MODEL in App/.env)
 docker compose --env-file App/.env --profile agents up -d
 ```
 
