@@ -41,6 +41,8 @@ class Coverage:
     exclusions: tuple[Exclusion, ...] = ()
     unsupported: tuple[str, ...] = ()
     insurance_type: InsuranceType | None = None  # None: the contract does not say
+    # What the model read in the text of the contract. Nothing checks it, so the expert sees it and no rule uses it.
+    unverified: PolicyTerms = PolicyTerms()
 
 
 def outside(day: date | None, start: date | None, end: date | None) -> bool:

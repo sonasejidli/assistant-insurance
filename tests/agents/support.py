@@ -23,8 +23,12 @@ CLAIM = Submission(
     description="On 12.05.2026 my car was hit in a car park in Baku. The repair costs 1 200,50 AZN. "
                 "I reported it on 13.05.2026. Call me on 050 123 45 67.",
     documents=(Document("police.txt", "Police report of 12.05.2026: collision, nobody was injured."),),
-    policy_text=POLICY, language="en",
+    policy_text=POLICY, policy_number="P-1", language="en",
 )
+# What the stand-in for the insurer's system knows of the contract of that claim. Only the period that such a record
+# states leads to coverage, so the claim above names a policy and FakeTools answers with this record unless a test
+# gives another reply. Before the fields of the record decided, the claim carried the text of its contract only.
+RECORD = {"policy_number": "P-1", "text": POLICY, "start": "2026-01-01", "end": "2026-12-31", "currency": "AZN"}
 HIT = {"doc": "law.pdf", "text": "58.1. The insurer pays after it receives the police report.",
        "metadata": {"chunk_id": "passage-1", "law_name": "Insurance activity", "law_number": "1-Q", "article_number": "58",
                     "clause": "58.1", "page_number": 34, "is_current": None, "legal_document_type": "law", "insurance_type": None,
@@ -81,8 +85,10 @@ class FakeModel:
 
 
 class FakeTools:
+    """Answers a tool with the reply given for it. get_policy=None stands for a claim that no system knows."""
+
     def __init__(self, **results):
-        self.results = results
+        self.results = {"get_policy": deepcopy(RECORD), **results}
         self.calls = []
 
     def call(self, agent, tool, arguments):

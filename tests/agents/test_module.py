@@ -175,14 +175,20 @@ class CompleteApplicationTests(DatabaseCase, BrokerCase):
             shown = client.get(f"/claims/analyses/{analysis}").json()
             self.assertEqual((shown["status"], shown["decision"]), ("awaiting_review", None))
             self.assertEqual(shown["legal"]["findings"][0]["sources"][0]["law_number"], "1-Q")
-            decided = client.post(f"/claims/analyses/{analysis}/decision", json={"action": "approve", "comment": "Checked"})
+            # This application has no insurer's system, so no record states the period of the contract and nothing is
+            # recommended: the expert sets the outcome and the amount. Before, the terms read in the text led to a
+            # recommendation to approve, and the expert accepted it.
+            self.assertEqual((shown["coverage"]["reasons"], shown["recommendation"]["outcome"]), (["policy_period_unknown"], None))
+            self.assertEqual(client.post(f"/claims/analyses/{analysis}/decision", json={"action": "approve", "comment": "Checked"}).status_code, 422)
+            decided = client.post(f"/claims/analyses/{analysis}/decision", json={
+                "action": "edit", "comment": "Checked", "outcome": "approve", "amount": "1200.50", "currency": "AZN"})
             self.assertEqual((decided.status_code, decided.json()["status"], decided.json()["decision"]), (202, "finalizing", None))
             done = self.wait(client, analysis, "finalizing")
             self.assertEqual((done["status"], done["decision"]["amount"], done["job"]),
                              ("completed", "1200.50", {"status": "succeeded", "attempts": 1}))
         self.assertEqual(len(model.requests), 5)
         self.assertEqual(self.rows("SELECT action, reviewer, comment, decided_at IS NOT NULL FROM claim_reviews"),
-                         [("approve", "expert@example.com", "Checked", True)])
+                         [("edit", "expert@example.com", "Checked", True)])
         # The claim text is not kept a second time after the decision.
         wait_until(lambda: self.rows("SELECT count(*) FROM checkpoints") == [(0,)])
         wait_until(lambda: self.rows("SELECT count(*) FROM outbox_events WHERE published_at IS NULL") == [(0,)])

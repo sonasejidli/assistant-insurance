@@ -46,6 +46,7 @@ const codes: Record<string, string> = {
   contract_unclear: "Müqavilənin mətni aydın deyil",
   no_supporting_clause: "Təminatı təsdiqləyən bənd tapılmayıb",
   event_date_unknown: "Hadisənin tarixi məlum deyil",
+  event_date_not_confirmed: "Hadisənin tarixi sitatda oxunmadı, onu ekspert yoxlamalıdır",
   policy_period_unknown: "Müqavilənin müddəti məlum deyil",
   no_contract: "Müqavilə təqdim edilməyib",
   policy_not_found: "Bu nömrə ilə müqavilə sığortaçının sistemində tapılmadı",
@@ -93,6 +94,7 @@ const codes: Record<string, string> = {
   other_claim_for_same_date: "Eyni tarix üzrə başqa iddia var",
   event_soon_after_policy_start: "Hadisə müqavilə başlayandan az sonra baş verib",
   claim_exceeds_limit: "Tələb sığorta məbləğindən çoxdur",
+  claim_exceeds_unverified_limit: "Tələb mətndən oxunan, təsdiqlənməmiş sığorta məbləğindən çoxdur",
   contract_terms_not_in_text: "Bəzi müqavilə şərtləri mətndə tapılmayıb",
   contract_not_verified: "Müqavilə sığortaçının sistemində yoxlanılmayıb",
   contract_for_unknown_policy:
@@ -189,6 +191,7 @@ export const claimsText = {
     missing: "Çatışmayan sənədlər",
     missingInformation: "Çatışmayan məlumat",
     unsupported: "Mətndə tapılmayan",
+    unverified: "Mətndən oxunub, təsdiqlənməyib",
     risks: "Risklər və ziddiyyətlər",
     noRisks: "Risk tapılmayıb.",
     foundByModel: "Süni intellekt tapıb",

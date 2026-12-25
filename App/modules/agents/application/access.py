@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 
+from App.modules.agents.domain.coverage import PolicyTerms
 from App.modules.agents.domain.state import Analysis
 
 
@@ -35,6 +36,6 @@ def visible(analysis: Analysis, actor: Actor) -> Analysis | None:
         return None
     coverage = analysis.state.coverage
     if coverage is not None:
-        coverage = replace(coverage, reasons=for_submitter(coverage.reasons))
+        coverage = replace(coverage, reasons=for_submitter(coverage.reasons), unverified=PolicyTerms())
     return replace(analysis, error=None, state=replace(analysis.state, coverage=coverage, risks=None, recommendation=None,
                                                        review=None, steps=()))

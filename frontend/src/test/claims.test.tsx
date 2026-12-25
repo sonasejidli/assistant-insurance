@@ -426,6 +426,31 @@ describe("expert review", () => {
       expect(within(coverage).getByText(shown)).toBeInTheDocument();
   });
 
+  it("shows what the model read in the text apart, as unverified", async () => {
+    await review(
+      {},
+      {
+        ...CLAIM,
+        coverage: {
+          ...CLAIM.coverage!,
+          contract: "insurer_system",
+          terms: { ...CLAIM.coverage!.terms, limit: null },
+          unverified: { start: null, end: null, limit: "7000", deductible: "100", currency: "AZN" },
+        },
+      },
+    );
+    const coverage = screen
+      .getByRole("heading", { name: text.details.coverage })
+      .closest("section")!;
+    for (const shown of [text.details.unverified, "7 000,00 AZN", "100,00 AZN"])
+      expect(within(coverage).getByText(shown)).toBeInTheDocument();
+  });
+
+  it("leaves that part out when nothing was read in the text", async () => {
+    await review({}, CLAIM);
+    expect(screen.queryByText(text.details.unverified)).not.toBeInTheDocument();
+  });
+
   it("names every new reason in words", () => {
     for (const code of [
       "policy_not_found",
@@ -436,6 +461,8 @@ describe("expert review", () => {
       "deductible_differs_from_record",
       "event_outside_recorded_period",
       "claim_exceeds_property_limit",
+      "claim_exceeds_unverified_limit",
+      "event_date_not_confirmed",
       "contract_for_unknown_policy",
       "property_limit",
     ])

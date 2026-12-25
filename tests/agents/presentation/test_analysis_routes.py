@@ -19,7 +19,8 @@ from App.modules.agents.presentation.routes import AnalysisRoutes
 from tests.agents.support import CLAIM, FakeModel, FakeTools, MemoryAnalyses, deliver, make_team, make_workflow, replies
 
 
-BODY = {"description": CLAIM.description, "policy_text": CLAIM.policy_text, "language": "en",
+# The number is the one the stand-in for the insurer's system knows: only the period of its record leads to an approval.
+BODY = {"description": CLAIM.description, "policy_text": CLAIM.policy_text, "policy_number": CLAIM.policy_number, "language": "en",
         "documents": [{"name": item.name, "text": item.text} for item in CLAIM.documents]}
 ACCOUNTS = {"owner": False, "stranger": False, "expert": True, "second": True}
 MISSING = "0" * 32

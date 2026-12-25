@@ -60,8 +60,9 @@ def rule_risks(facts: ClaimFacts | None, coverage: Coverage | None, legal: Legal
             add(period, "high", facts.event_date, terms.start, terms.end)
         elif facts and facts.event_date and terms.start and (facts.event_date - terms.start).days <= early_claim_days:
             add("event_soon_after_policy_start", "medium", facts.event_date, terms.start)
-        if facts and facts.claimed_amount and terms.limit and _same_currency(facts, coverage) and facts.claimed_amount > terms.limit:
-            add("claim_exceeds_limit", "medium", facts.claimed_amount, terms.limit)
+        read = coverage.unverified
+        if facts and facts.claimed_amount and read.limit and facts.currency == read.currency and facts.claimed_amount > read.limit:
+            add("claim_exceeds_unverified_limit", "medium", facts.claimed_amount, read.limit)
         if (facts and facts.claimed_amount and terms.property_limit and _same_currency(facts, coverage)
                 and facts.claimed_amount > terms.property_limit):
             add("claim_exceeds_property_limit", "medium", facts.claimed_amount, terms.property_limit)

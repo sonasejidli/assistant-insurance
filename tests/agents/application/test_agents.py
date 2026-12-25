@@ -47,6 +47,17 @@ class ClaimsAgentTests(AgentCase):
         self.assertEqual(facts.unsupported, ("event_date", "claimed_amount"))
         self.assertEqual(facts.missing_information, ("event_date", "claimed_amount"))
 
+    def test_a_day_that_its_quote_does_not_state_is_dropped(self):
+        """The quote stands in the claim, and the day is another one. Before, any quote that stood there kept a date."""
+        for value, quote in (("2026-05-21", "On 12.05.2026"), ("2026-06-12", "On 12.05.2026"), ("2026-05-13", "my car was hit in a car park")):
+            facts, _ = self.run_agent("claims", answers=replies(ClaimsOutput={"event_date": {"value": value, "quote": quote}}))
+            self.assertEqual((facts.event_date, facts.unsupported, facts.missing_information), (None, ("event_date",), ("event_date",)), value)
+        claim = replace(CLAIM, description=CLAIM.description.replace("On 12.05.2026", "On May 12, 2026"))
+        for value, kept in (("2026-05-12", date(2026, 5, 12)), ("2026-06-12", None)):  # the name of the month is read as well
+            facts, _ = self.run_agent("claims", AnalysisState(claim), answers=replies(ClaimsOutput={
+                "event_date": {"value": value, "quote": "On May 12, 2026"}}))
+            self.assertEqual(facts.event_date, kept, value)
+
     def test_missing_documents_are_listed(self):
         facts, _ = self.run_agent("claims", AnalysisState(replace(CLAIM, documents=())),
                                   answers=replies(ClaimsOutput={"documents_mentioned_but_not_attached": ["Invoice", "Invoice"]}))
@@ -117,11 +128,28 @@ class PolicyAgentTests(AgentCase):
         return self.run_agent("policy", state, answers=replies(PolicyOutput=changes), tools=tools)[0]
 
     def test_contract_covers_the_claim(self):
+        """The period is the one the record of the insurer's system states. What the model read in the text stands
+        apart as unverified and is no term of the finding. Before, the text alone made a claim covered and gave
+        the finding its period and its limit."""
         coverage = self.coverage()
-        self.assertEqual((coverage.status, coverage.contract, coverage.exclusions, coverage.unsupported), ("covered", "submitted", (), ()))
+        self.assertEqual((coverage.status, coverage.contract, coverage.exclusions, coverage.unsupported), ("covered", "insurer_system", (), ()))
         self.assertEqual(coverage.insurance_type, "voluntary")
-        self.assertEqual((coverage.terms.start, coverage.terms.end, coverage.terms.limit, coverage.terms.currency),
-                         (date(2026, 1, 1), date(2026, 12, 31), Decimal(5000), "AZN"))
+        self.assertEqual(coverage.terms, PolicyTerms(date(2026, 1, 1), date(2026, 12, 31), None, None, "AZN"))
+        self.assertEqual(coverage.unverified, PolicyTerms(date(2026, 1, 1), date(2026, 12, 31), Decimal(5000), None, "AZN"))
+
+    def test_a_contract_that_only_came_with_the_claim_never_leads_to_coverage(self):
+        """Nothing confirms a copy that the claimant handed in, so its period decides nothing: it grants no coverage
+        and denies none. An exclusion that stands in it still denies. Before, such a copy was read like a record."""
+        claim = replace(CLAIM, policy_number=None)
+        coverage = self.coverage(claim)
+        self.assertEqual((coverage.status, coverage.reasons, coverage.contract), ("undetermined", ("policy_period_unknown",), "submitted"))
+        self.assertEqual((coverage.terms.start, coverage.terms.end, coverage.terms.limit), (None, None, None))
+        self.assertEqual((coverage.unverified.end, coverage.unverified.limit), (date(2026, 12, 31), Decimal(5000)))
+        after_its_end = AnalysisState(claim, replace(self.facts(), event_date=date(2027, 6, 1)))
+        late = self.run_agent("policy", after_its_end)[0]
+        self.assertEqual((late.status, late.reasons), ("undetermined", ("policy_period_unknown",)))
+        rule = {"quote": "Damage caused during racing is excluded.", "explanation": "It was a race.", "applies": True}
+        self.assertEqual(self.coverage(claim, exclusions=[rule]).status, "not_covered")
 
     def test_exclusion(self):
         rule = {"quote": "Damage caused during racing is excluded.", "explanation": "It was a race.", "applies": True}
@@ -141,7 +169,8 @@ class PolicyAgentTests(AgentCase):
                 self.assertEqual((coverage.status, coverage.unsupported), ("undetermined", (problem,)))
 
     def test_without_a_contract_the_model_is_not_asked(self):
-        coverage = self.coverage(replace(CLAIM, policy_text=None))
+        # The claim of the other tests names a policy that the stand-in system knows. This one names none.
+        coverage = self.coverage(replace(CLAIM, policy_text=None, policy_number=None))
         self.assertEqual((coverage.status, coverage.contract, coverage.reasons, self.model.requests), ("undetermined", "none", ("no_contract",), []))
 
     def test_the_record_of_the_insurer_is_preferred(self):
@@ -179,10 +208,12 @@ class PolicyAgentTests(AgentCase):
         self.assertEqual(coverage.terms, PolicyTerms(date(2026, 1, 1), date(2026, 12, 31), None, Decimal(100), "AZN", Decimal(5000)))
 
     def test_the_limit_of_the_record_is_the_limit_for_damage_to_property_and_never_the_limit_of_the_contract(self):
-        """The text names a limit of 5 000 and the record a limit of 9 000 for damage to property: two terms, no conflict."""
-        coverage = self.recorded({"property_limit": "9000", "currency": "AZN"})
+        """The text names a limit of 5 000 and the record a limit of 9 000 for damage to property: two terms, no conflict.
+        The limit of the text is no term of the finding any more, it stands apart as unverified. The record states
+        the period here, because the period of the text no longer makes a claim covered."""
+        coverage = self.recorded({"start": "2026-01-01", "end": "2026-12-31", "property_limit": "9000", "currency": "AZN"})
         self.assertEqual((coverage.status, coverage.reasons), ("covered", ("clause_grants_coverage",)))
-        self.assertEqual((coverage.terms.limit, coverage.terms.property_limit), (Decimal(5000), Decimal(9000)))
+        self.assertEqual((coverage.terms.limit, coverage.unverified.limit, coverage.terms.property_limit), (None, Decimal(5000), Decimal(9000)))
         alone = self.recorded({"text": self.BARE, "start": "2026-01-01", "end": "2026-12-31", "property_limit": "9000",
                                "currency": "AZN"}, **self.UNREAD)
         self.assertEqual((alone.terms.limit, alone.terms.property_limit), (None, Decimal(9000)))
@@ -232,17 +263,19 @@ class PolicyAgentTests(AgentCase):
                 coverage = self.recorded(record, **changes)
                 self.assertEqual((coverage.status, coverage.reasons), expected)
 
-    def test_a_period_put_together_from_both_sources_that_ends_before_it_starts_is_a_difference(self):
-        """The record states only the end, and the text a start that lies after it."""
+    def test_a_day_of_the_text_never_completes_the_period_of_the_record(self):
+        """Replaces the test of a period put together from the end of the record and a start of the text, which was
+        called a difference between the sources when it ended before it started. The text gives the finding no day
+        any more, so no such period exists: the record with one day states no period, and nothing is covered."""
         record = {"text": "Insurance contract. Valid from 01.06.2026. " + self.BARE, "end": "2026-03-31"}
         changes = {**self.UNREAD, "start": {"value": "2026-06-01", "quote": "Valid from 01.06.2026"}}
-        before = self.recorded(record, **changes)  # the event of 12.05.2026 lies before the start that the text states
-        self.assertEqual((before.status, before.reasons), ("not_covered", ("event_outside_policy_period", "contract_differs_from_record")))
-        self.assertEqual((before.terms.start, before.terms.end), (date(2026, 6, 1), date(2026, 3, 31)))
+        before = self.recorded(record, **changes)  # the event of 12.05.2026 lies after the end of the record and before the start of the text
+        self.assertEqual((before.status, before.reasons), ("not_covered", ("event_outside_policy_period",)))
+        self.assertEqual((before.terms.start, before.terms.end, before.unverified.start), (None, date(2026, 3, 31), date(2026, 6, 1)))
         state = AnalysisState(replace(CLAIM, policy_number="P-7"), replace(self.facts(), event_date=date(2026, 7, 1)))
         after = self.run_agent("policy", state, answers=replies(PolicyOutput=changes),
                                tools=FakeTools(get_policy={"policy_number": "P-7", **record}))[0]
-        self.assertEqual((after.status, after.reasons), ("undetermined", ("event_outside_recorded_period", "contract_differs_from_record")))
+        self.assertEqual((after.status, after.reasons), ("undetermined", ("event_outside_recorded_period",)))
 
     def on(self, day, record, **changes):
         """The status and the reasons for an event of that day, with this record and this reading of its text."""
@@ -252,8 +285,12 @@ class PolicyAgentTests(AgentCase):
         self.assertIsNotNone(coverage, "the record was refused")
         return coverage.status, coverage.reasons
 
-    def test_days_of_two_sources_that_make_no_period_deny_only_where_each_source_leaves_the_event_out(self):
-        differs, recorded, period = "contract_differs_from_record", "event_outside_recorded_period", "event_outside_policy_period"
+    def test_a_claim_is_denied_for_its_day_only_where_the_record_and_the_text_leave_the_event_out(self):
+        """Replaces the test of days of two sources that make no period. Its cases are kept with what follows from
+        them now: the days of the text are not put together with the days of the record, so one day of the record is
+        no period (nothing is covered, and "contract_differs_from_record" is no longer said of two different days),
+        and the text alone neither covers nor denies."""
+        recorded, period, unknown = "event_outside_recorded_period", "event_outside_policy_period", "policy_period_unknown"
         rule = {"quote": "Damage caused during racing is excluded.", "explanation": "It was a race.", "applies": True}
         from_june = {"start": {"value": "2026-06-01", "quote": "Valid from 01.06.2026"}}
         to_april = {"end": {"value": "2026-04-30", "quote": "Valid to 30.04.2026"}}
@@ -262,37 +299,42 @@ class PolicyAgentTests(AgentCase):
         starts_last = {"text": "Insurance contract. Valid to 30.04.2026. " + self.BARE, "start": "2026-09-01"}  # the record states the start
         impossible = "Insurance contract. Valid from 01.06.2026 to 31.03.2026. " + self.BARE  # the text alone makes no period
         for name, day, record, changes, expected in (
-            ("only the text leaves it out", date(2026, 2, 1), ends_first, from_june, ("undetermined", (differs,))),
-            ("the day of the event is not known", None, ends_first, from_june, ("undetermined", (differs,))),
+            ("only the text leaves it out", date(2026, 2, 1), ends_first, from_june, ("undetermined", (unknown,))),
+            ("the day of the event is not known", None, ends_first, from_june, ("undetermined", ("event_date_unknown", unknown))),
             ("only the text leaves it out, and an exclusion applies", date(2026, 2, 1),
              {**ends_first, "text": ends_first["text"] + " Damage caused during racing is excluded."}, {**from_june, "exclusions": [rule]},
-             ("not_covered", ("exclusion_applies", differs))),
+             ("not_covered", ("exclusion_applies",))),
+            # No difference between the sources puts the reading of the clause in doubt here any more.
             ("only the text leaves it out, and the clause denies", date(2026, 2, 1), ends_first, {**from_june, "opinion": "not_covered"},
-             ("undetermined", (differs,))),
+             ("not_covered", ("clause_denies_coverage",))),
             ("only the record leaves it out, and the clause denies", date(2026, 7, 1), ends_first, {**from_june, "opinion": "not_covered"},
-             ("undetermined", (recorded, differs))),
-            ("the record states the start: both leave it out", date(2026, 5, 12), starts_last, to_april, ("not_covered", (period, differs))),
-            ("the record states the start: only the text leaves it out", date(2026, 10, 1), starts_last, to_april, ("undetermined", (differs,))),
-            ("the record states the start: only the record leaves it out", date(2026, 3, 1), starts_last, to_april,
-             ("undetermined", (recorded, differs))),
+             ("not_covered", ("clause_denies_coverage", recorded))),
+            ("the record states the start: both leave it out", date(2026, 5, 12), starts_last, to_april, ("not_covered", (period,))),
+            ("the record states the start: only the text leaves it out", date(2026, 10, 1), starts_last, to_april, ("undetermined", (unknown,))),
+            ("the record states the start: only the record leaves it out", date(2026, 3, 1), starts_last, to_april, ("undetermined", (recorded,))),
+            # Was a denial: the days of the text alone decide nothing.
             ("the text alone makes no period and the record states no day", date(2026, 5, 12), {"text": impossible}, {**from_june, **to_march},
-             ("not_covered", (period,))),
+             ("undetermined", (unknown,))),
             ("the text alone makes no period and the record repeats its start", date(2026, 5, 12), {"text": impossible, "start": "2026-06-01"},
-             {**from_june, **to_march}, ("not_covered", (period, differs))),
-            # The plain case beside all of these: one source, a real period, the event before it.
+             {**from_june, **to_march}, ("not_covered", (period,))),
+            # Was a denial as well: one source, a real period, the event before it, and that source is the text.
             ("the text states a real period and the record states no day", date(2026, 5, 12),
              {"text": "Insurance contract. Valid from 01.06.2026 to 31.12.2026. " + self.BARE},
-             {**from_june, "end": {"value": "2026-12-31", "quote": "to 31.12.2026"}}, ("not_covered", (period,))),
+             {**from_june, "end": {"value": "2026-12-31", "quote": "to 31.12.2026"}}, ("undetermined", (unknown,))),
+            # Was covered: the end of the text does not complete the start of the record.
             ("a period of one day put together from both", date(2026, 5, 12),
              {"text": "Insurance contract. Valid to 12.05.2026. " + self.BARE, "start": "2026-05-12"},
-             {"end": {"value": "2026-05-12", "quote": "Valid to 12.05.2026"}, "opinion": "covered"}, ("covered", ("clause_grants_coverage",))),
+             {"end": {"value": "2026-05-12", "quote": "Valid to 12.05.2026"}, "opinion": "covered"}, ("undetermined", (unknown,))),
+            ("a period of one day that the record states", date(2026, 5, 12),
+             {"text": "Insurance contract. " + self.BARE, "start": "2026-05-12", "end": "2026-05-12"}, {"opinion": "covered"},
+             ("covered", ("clause_grants_coverage",))),
         ):
             with self.subTest(name):
                 self.assertEqual(self.on(day, record, **changes), expected)
-        # And without the insurer's system: the contract that came with the claim ended before the event.
+        # The record and the text of the claim of the other tests state the same period, and the event lies after it.
         late = AnalysisState(CLAIM, replace(self.facts(), event_date=date(2027, 6, 1)))
-        submitted = self.run_agent("policy", late)[0]
-        self.assertEqual((submitted.status, submitted.reasons, submitted.contract), ("not_covered", (period,), "submitted"))
+        both = self.run_agent("policy", late)[0]
+        self.assertEqual((both.status, both.reasons, both.contract), ("not_covered", (period,), "insurer_system"))
 
     def test_a_term_that_the_model_reports_differently_from_the_record_is_left_to_the_expert(self):
         """The record counts, and the claim is neither approved nor denied on a term the two sources disagree on.
@@ -333,7 +375,8 @@ class PolicyAgentTests(AgentCase):
     def test_the_currency_of_the_record_counts_also_without_an_amount(self):
         other = self.recorded({"currency": "USD"})
         self.assertEqual((other.status, other.reasons, other.terms.currency), ("undetermined", ("contract_unclear",), None))
-        same = self.recorded({"currency": "AZN"})
+        # The record states the period as well: without it nothing is covered, whatever the currency.
+        same = self.recorded({"currency": "AZN", "start": "2026-01-01", "end": "2026-12-31"})
         self.assertEqual((same.status, same.terms.currency), ("covered", "AZN"))
         alone = self.recorded({"currency": "USD", "text": self.BARE, "start": "2026-01-01", "end": "2026-12-31"}, **self.UNREAD)
         self.assertEqual((alone.status, alone.terms.currency), ("covered", "USD"))
@@ -449,10 +492,14 @@ class PolicyAgentTests(AgentCase):
         self.assertEqual((step.status, step.error, self.model.names), ("completed", None, ["PolicyOutput"]))
         self.assertEqual([item.explanation for item in coverage.exclusions], ["C:\\u0000 ab"])
 
-    def test_a_server_that_answers_the_old_way_is_read_as_before(self):
+    def test_a_server_that_answers_the_old_way_is_read_like_a_contract_without_fields(self):
+        """A reply with the text and fields that the application does not know is accepted. It states no period, so
+        it is read like the copy of a claim without a number: the text is shown and leads to no coverage. Before,
+        the period of the text made such a claim covered."""
         claim = replace(CLAIM, policy_number="P-7")
         plain = self.coverage(claim, FakeTools(get_policy={"policy_number": "P-7", "text": POLICY, "holder": "X", "premium": 12}))
-        self.assertEqual(replace(plain, contract="submitted"), self.coverage())
+        self.assertEqual(replace(plain, contract="submitted"), self.coverage(replace(CLAIM, policy_number=None)))
+        self.assertEqual((plain.status, plain.reasons), ("undetermined", ("policy_period_unknown",)))
 
 
 class LegalAgentTests(AgentCase):
@@ -603,6 +650,14 @@ class StepTests(AgentCase):
         self.assertEqual(load(AnalysisState, stored), state)
         del stored["coverage"]["terms"]["property_limit"]
         self.assertEqual(load(AnalysisState, stored), replace(state, coverage=replace(state.coverage, terms=replace(terms, property_limit=None))))
+
+    def test_what_was_read_in_the_text_survives_storage_and_a_state_written_before_it_existed_still_loads(self):
+        read = PolicyTerms(date(2026, 1, 1), None, Decimal(5000), Decimal(100), "AZN")
+        state = AnalysisState(CLAIM, coverage=Coverage("covered", ("clause_grants_coverage",), "insurer_system", unverified=read))
+        stored = json.loads(json.dumps(dump(state)))
+        self.assertEqual(load(AnalysisState, stored), state)
+        del stored["coverage"]["unverified"]
+        self.assertEqual(load(AnalysisState, stored), replace(state, coverage=replace(state.coverage, unverified=PolicyTerms())))
 
 
 if __name__ == "__main__":

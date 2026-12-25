@@ -8,7 +8,7 @@ import unittest
 from App.modules.agents.domain.claim import ClaimFacts
 from App.modules.agents.domain.coverage import Coverage, Exclusion, PolicyTerms, assess_coverage, outside
 from App.modules.agents.domain.decision import InvalidReview, Recommendation, Review, finalize, recommend
-from App.modules.agents.domain.grounding import amounts, quoted, quotes_amount
+from App.modules.agents.domain.grounding import amounts, quoted, quotes_amount, quotes_date
 from App.modules.agents.domain.legal import LegalEvidence, Passage, SourceReference, applies, cite, legal_warnings
 from App.modules.agents.domain.redaction import redact
 from App.modules.agents.domain.risk import RelatedClaim, Risk, RiskAssessment, rule_risks
@@ -16,8 +16,11 @@ from App.modules.agents.domain.state import Step, next_agent
 
 
 FACTS = ClaimFacts("A car was damaged.", "collision", date(2026, 5, 12), date(2026, 5, 13), Decimal("1200.50"), "AZN", ("police.txt",))
-TERMS = PolicyTerms(date(2026, 1, 1), date(2026, 12, 31), Decimal(5000), None, "AZN")
-COVERED = Coverage("covered", ("clause_grants_coverage",), "submitted", TERMS, "The insurer covers collisions.")
+# The period is a field of the insurer's record. The limit of 5 000 is what the model read in the text: it used to be
+# a term like the period, and now stands apart as unverified, because nothing confirms it.
+TERMS = PolicyTerms(date(2026, 1, 1), date(2026, 12, 31), None, None, "AZN")
+COVERED = Coverage("covered", ("clause_grants_coverage",), "submitted", TERMS, "The insurer covers collisions.",
+                   unverified=PolicyTerms(limit=Decimal(5000), currency="AZN"))
 LEGAL, RISKS = LegalEvidence(), RiskAssessment()
 
 
@@ -37,6 +40,20 @@ class GroundingTests(unittest.TestCase):
         self.assertTrue(quotes_amount("costs 1 200 AZN", Decimal(1200), ["It costs 1 200 AZN."]))
         self.assertFalse(quotes_amount("costs 1 200 AZN", Decimal(12000), ["It costs 1 200 AZN."]))
         self.assertFalse(quotes_amount("costs 900 AZN", Decimal(900), ["It costs 1 200 AZN."]))
+
+    def test_a_date_counts_only_if_its_quote_holds_the_day(self):
+        day = date(2026, 5, 12)
+        for quote in ("On 12.05.2026", "2026-05-12", "12/05/2026", "12-05-2026", "On May 12, 2026", "12 May 2026", "12th of May 2026",
+                      "2026-cı il mayın 12-də", "12 may 2026-cı il tarixində", "12 мая 2026 года", "12 MAY 2026"):
+            self.assertTrue(quotes_date(quote, day, [f"Text. {quote} it happened."]), quote)
+        self.assertTrue(quotes_date("12 İyun 2026", date(2026, 6, 12), ["Hadisə 12 İyun 2026 tarixində baş verib."]))
+        for quote, why in (("On 21.05.2026", "another day"), ("On 12.06.2026", "another month"), ("On 12.05.2027", "another year"),
+                           ("On 12.05.26", "a year of two digits"), ("05/12/2026", "the month first"), ("12 June 2026", "another month by name"),
+                           ("12 iyun 2026", "another month by name"), ("on the twelfth of May 2026", "the day in words"),
+                           ("12 May", "no year"), ("May 2026", "no day"), ("the 12 dismayed drivers of 2026", "no month at the start of a word"),
+                           ("12 V 2026", "a month written another way"), ("my car was hit", "no date at all")):
+            self.assertFalse(quotes_date(quote, day, [f"Text. {quote} it happened."]), why)
+        self.assertFalse(quotes_date("On 12.05.2026", day, ["Another text."]), "the quote has to stand in the text")
 
 
 class RedactionTests(unittest.TestCase):
@@ -132,7 +149,8 @@ class RiskTests(unittest.TestCase):
         cases = {
             "reported_before_event": {"facts": replace(FACTS, notification_date=date(2026, 5, 11))},
             "event_soon_after_policy_start": {"facts": replace(FACTS, event_date=date(2026, 1, 31))},
-            "claim_exceeds_limit": {"facts": replace(FACTS, claimed_amount=Decimal(5001))},
+            # Was claim_exceeds_limit: the limit is one that only the text states.
+            "claim_exceeds_unverified_limit": {"facts": replace(FACTS, claimed_amount=Decimal(5001))},
             "facts_not_in_text": {"facts": replace(FACTS, unsupported=("event_type",))},
             "documents_not_attached": {"facts": replace(FACTS, missing_documents=("invoice",))},
             "other_claim_for_same_date": {"related": (RelatedClaim("C-2", FACTS.event_date),)},
@@ -168,7 +186,7 @@ class RiskTests(unittest.TestCase):
                           if risk.kind == "claim_exceeds_property_limit"], [("medium", "rule", ("1200.50", "1200"))])
         self.assertNotIn("claim_exceeds_property_limit", self.kinds(replace(FACTS, claimed_amount=Decimal(1200)), limited))
         self.assertNotIn("claim_exceeds_property_limit", self.kinds(replace(FACTS, currency="USD"), limited))
-        self.assertNotIn("claim_exceeds_limit", self.kinds(coverage=limited))
+        self.assertNotIn("claim_exceeds_unverified_limit", self.kinds(coverage=limited))
 
     def test_a_contract_handed_in_for_a_number_the_insurer_does_not_know(self):
         unknown = Coverage("undetermined", ("policy_not_found",), "none")
@@ -194,7 +212,12 @@ class RecommendationTests(unittest.TestCase):
         high = RiskAssessment((Risk("reported_before_event", "high", "rule"),))
         cases = (
             ({}, "approve", Decimal("1200.50")),
-            ({"facts": replace(FACTS, claimed_amount=Decimal(9000))}, "approve", Decimal(5000)),
+            # Was an approval cut to 5 000. Only the text states that limit, so the expert sets the amount.
+            ({"facts": replace(FACTS, claimed_amount=Decimal(9000))}, None, None),
+            ({"facts": replace(FACTS, claimed_amount=Decimal(5000))}, "approve", Decimal(5000)),
+            ({"coverage": replace(COVERED, unverified=PolicyTerms(limit=Decimal(5000), currency="USD"))}, None, None),
+            # The model named a day that its quote does not state: the expert reads the claim, nobody asks the claimant again.
+            ({"facts": replace(FACTS, event_date=None, missing_information=("event_date",), unsupported=("event_date",))}, None, None),
             ({"coverage": replace(COVERED, status="not_covered")}, "deny", None),
             ({"facts": replace(FACTS, missing_information=("event_date",))}, "request_information", None),
             ({"facts": replace(FACTS, missing_documents=("invoice",))}, "request_information", None),
@@ -206,7 +229,7 @@ class RecommendationTests(unittest.TestCase):
             ({"coverage": replace(COVERED, status="undetermined")}, None, None),
             ({"risks": high}, None, None),
             ({"risks": RiskAssessment((Risk("inconsistent_amounts", "medium", "model"),))}, None, None),
-            ({"risks": RiskAssessment((Risk("inconsistent_amounts", "low", "model"), Risk("claim_exceeds_limit", "medium", "rule")))},
+            ({"risks": RiskAssessment((Risk("inconsistent_amounts", "low", "model"), Risk("claim_exceeds_unverified_limit", "medium", "rule")))},
              "approve", Decimal("1200.50")),
             ({"facts": replace(FACTS, currency="USD")}, None, None),
             ({"failed": ("legal",)}, None, None),
@@ -217,6 +240,16 @@ class RecommendationTests(unittest.TestCase):
                 result = self.recommend(**changes)
                 self.assertEqual((result.outcome, result.amount), (outcome, amount))
                 self.assertTrue(result.reasons)
+
+    def test_a_lower_limit_that_only_the_text_states_leaves_the_amount_to_the_expert(self):
+        def read(limit, currency="AZN"):
+            result = self.recommend(coverage=replace(COVERED, unverified=PolicyTerms(limit=limit and Decimal(limit), currency=currency)))
+            return result.outcome, result.amount, result.reasons
+
+        approved = ("approve", Decimal("1200.50"), ("clause_grants_coverage",))
+        self.assertEqual((read(None), read("1200.50"), read(40000)), (approved,) * 3)
+        left = (None, None, ("clause_grants_coverage", "claim_exceeds_unverified_limit"))
+        self.assertEqual((read(1200), read(40000, "USD"), read(40000, None)), (left,) * 3)  # also a limit that cannot be compared
 
     def test_the_limit_for_property_never_cuts_an_amount_by_itself(self):
         """Nobody has established which part of a claim is damage to property, so above that limit the expert decides."""
@@ -229,9 +262,10 @@ class RecommendationTests(unittest.TestCase):
         for amount in ("1200.50", "9000"):
             within = limited(amount)
             self.assertEqual((within.outcome, within.amount, within.reasons), ("approve", Decimal("1200.50"), ("clause_grants_coverage",)))
-        # The limit of the contract still cuts, whatever the limit for property is.
+        # Was: the limit of the contract still cuts. That limit is one that only the text states, so nothing is cut
+        # to it any more and a claim above it is left to the expert, whatever the limit for property is.
         both = self.recommend(replace(FACTS, claimed_amount=Decimal(9000)), replace(COVERED, terms=replace(TERMS, property_limit=Decimal(9000))))
-        self.assertEqual((both.outcome, both.amount, both.reasons), ("approve", Decimal(5000), ("clause_grants_coverage", "amount_reduced_to_limit")))
+        self.assertEqual((both.outcome, both.amount, both.reasons), (None, None, ("clause_grants_coverage", "claim_exceeds_unverified_limit")))
         over_both = self.recommend(replace(FACTS, claimed_amount=Decimal(9000)), replace(COVERED, terms=replace(TERMS, property_limit=Decimal(8000))))
         self.assertEqual((over_both.outcome, over_both.amount), (None, None))
         self.assertEqual(over_both.reasons, ("clause_grants_coverage", "claim_exceeds_property_limit"))

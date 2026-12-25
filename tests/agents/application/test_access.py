@@ -2,10 +2,11 @@
 
 from dataclasses import replace
 from datetime import datetime, timezone
+from decimal import Decimal
 import unittest
 
 from App.modules.agents.application.access import Actor, visible
-from App.modules.agents.domain.coverage import Coverage
+from App.modules.agents.domain.coverage import Coverage, PolicyTerms
 from App.modules.agents.domain.decision import Recommendation
 from App.modules.agents.domain.risk import Risk, RiskAssessment
 from App.modules.agents.domain.state import Analysis, AnalysisState
@@ -48,6 +49,15 @@ class VisibleTests(unittest.TestCase):
                          ("contract_not_confirmed", "no_contract"))
         self.assertEqual(visible(analysis("no_contract", "policy_not_found"), OWNER).state.coverage.reasons,
                          ("no_contract", "contract_not_confirmed"))
+
+    def test_what_the_model_read_in_the_text_is_shown_to_the_expert_only(self):
+        """Nothing confirms it, so a submitter is not shown it beside the terms of the insurer's record."""
+        whole = analysis("policy_period_unknown")
+        read, known = PolicyTerms(limit=Decimal(5000), currency="AZN"), PolicyTerms(currency="AZN")
+        whole = replace(whole, state=replace(whole.state, coverage=replace(whole.state.coverage, terms=known, unverified=read)))
+        self.assertEqual(visible(whole, EXPERT).state.coverage.unverified, read)
+        shown = visible(whole, OWNER).state.coverage
+        self.assertEqual((shown.unverified, shown.terms), (PolicyTerms(), known))
 
     def test_an_analysis_without_a_coverage_finding_and_one_of_somebody_else(self):
         bare = replace(analysis(), state=AnalysisState(CLAIM))

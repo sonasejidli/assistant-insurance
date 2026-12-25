@@ -303,7 +303,10 @@ class AgentTests(unittest.TestCase):
         cls.stated = policy_run(DEDUCTIBLE_POLICY, **STATED)
 
     def test_every_policy_run_reached_the_server_and_read_its_contract(self):
-        """What the other checks stand on, also the marked ones: a run that failed for another reason is seen here."""
+        """What the other checks stand on, also the marked ones: a run that failed for another reason is seen here.
+
+        The limit is what the model read in the text. It used to be a term of the finding and now stands apart as
+        unverified, because only the fields of the record are terms."""
         for name, number, limit in (
                 ("known", POLICY, 40000), ("deductible_not_in_text", POLICY, 40000), ("limit_as_deductible", POLICY, 40000),
                 ("text_only", TEXT_ONLY_POLICY, 40000), ("date_without_quote", TEXT_ONLY_POLICY, 40000),
@@ -312,7 +315,7 @@ class AgentTests(unittest.TestCase):
                 run = getattr(self, name)
                 self.assertEqual(run.calls, [("get_policy", {"policy_number": number})])
                 self.assertEqual((run.step.status, run.step.error), ("completed", None))
-                self.assertEqual((run.finding.contract, run.finding.terms.limit, run.finding.terms.currency),
+                self.assertEqual((run.finding.contract, run.finding.unverified.limit, run.finding.terms.currency),
                                  ("insurer_system", Decimal(limit), "AZN"))
 
     def test_policy_agent_asks_get_policy_for_the_number_of_the_claim(self):
@@ -321,7 +324,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual((run.step.status, run.step.error), ("completed", None))
         self.assertEqual(run.finding.contract, "insurer_system")
         self.assertEqual([given["contract"] for given in run.given("PolicyOutput")], [CONTRACT["text"]])
-        self.assertEqual((run.finding.terms.limit, run.finding.terms.currency), (Decimal(40000), "AZN"))
+        self.assertEqual((run.finding.unverified.limit, run.finding.terms.currency), (Decimal(40000), "AZN"))  # read in the text, see above
 
     def test_policy_agent_asks_also_for_a_number_the_insurer_does_not_know(self):
         """The server answers that it has no such contract. Whatever the agent makes of that, it assumes no contract
@@ -351,15 +354,19 @@ class AgentTests(unittest.TestCase):
         self.assertEqual((coverage.terms.property_limit, coverage.terms.deductible, coverage.terms.currency), (Decimal(40000), None, "AZN"))
         self.assertEqual((coverage.status, coverage.reasons, coverage.unsupported), ("covered", ("clause_grants_coverage",), ()))
 
-    def test_a_contract_with_its_terms_in_the_text_only_is_read_from_the_text(self):
-        """A server that knows the number and the text and nothing else. The stand-in for the model quotes the period."""
+    def test_a_contract_with_its_terms_in_the_text_only_is_shown_and_leads_to_no_coverage(self):
+        """A server that knows the number and the text and nothing else. The stand-in for the model quotes the period.
+
+        The text is read and what it says is shown as unverified. Nothing confirms it, so the claim is left to the
+        expert. Before, the period quoted from the text made the claim covered."""
         run = self.text_only
         self.assertEqual(run.calls, [("get_policy", {"policy_number": TEXT_ONLY_POLICY})])
         coverage = run.finding
         self.assertEqual((coverage.status, coverage.reasons, coverage.contract, coverage.unsupported),
-                         ("covered", ("clause_grants_coverage",), "insurer_system", ()))
-        self.assertEqual((coverage.terms.start, coverage.terms.end, coverage.terms.limit, coverage.terms.currency),
-                         (date(2026, 3, 1), date(2027, 2, 28), Decimal(40000), "AZN"))
+                         ("undetermined", ("policy_period_unknown",), "insurer_system", ()))
+        self.assertEqual((coverage.terms.start, coverage.terms.end, coverage.terms.limit), (None, None, None))
+        read = coverage.unverified
+        self.assertEqual((read.start, read.end, read.limit, read.currency), (date(2026, 3, 1), date(2027, 2, 28), Decimal(40000), "AZN"))
 
     def test_without_a_policy_number_no_tool_is_called_and_no_contract_is_assumed(self):
         """Expected by the question "Polisim nə vaxt bitir?": without a number nothing is looked up."""
@@ -393,39 +400,47 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(coverage.status, "undetermined")
 
     def test_a_deductible_without_proof_leaves_the_coverage_to_the_expert(self):
-        """The contract whose period stands in its text would be covered. A deductible that it does not state makes
-        the reading uncertain, and that alone leaves the coverage undetermined."""
-        self.assertEqual(self.text_only.finding.status, "covered")
+        """A deductible that the contract does not state makes the reading uncertain, and that is the reason then.
+        The contract beside it, read without such a deductible, used to be covered. It is left to the expert as
+        well now, for another reason: its period stands in the text only."""
+        self.assertEqual((self.text_only.finding.status, self.text_only.finding.reasons), ("undetermined", ("policy_period_unknown",)))
         coverage = self.unsupported_deductible.finding
         self.assertEqual((coverage.status, coverage.reasons, coverage.unsupported), ("undetermined", ("contract_unclear",), ("deductible",)))
         self.assertIsNone(coverage.terms.deductible)
 
-    def test_a_deductible_that_the_contract_states_is_kept(self):
-        """The third contract states its period, its limit and its deductible. Every one of them is kept, so a check
-        that expects no deductible elsewhere cannot pass because the agent never reads one."""
+    def test_a_deductible_that_the_contract_states_is_kept_as_unverified(self):
+        """The third contract states its period, its limit and its deductible. Every one of them is read, so a check
+        that expects no deductible elsewhere cannot pass because the agent never reads one.
+
+        They used to be the terms of a covered claim. The server states none of them as a field, so they are shown
+        as unverified now and the claim is left to the expert."""
         coverage = self.stated.finding
-        self.assertEqual((coverage.status, coverage.reasons, coverage.unsupported), ("covered", ("clause_grants_coverage",), ()))
-        terms = coverage.terms
-        self.assertEqual((terms.start, terms.end, terms.limit, terms.deductible, terms.currency),
+        self.assertEqual((coverage.status, coverage.reasons, coverage.unsupported), ("undetermined", ("policy_period_unknown",), ()))
+        self.assertEqual((coverage.terms.start, coverage.terms.end, coverage.terms.limit, coverage.terms.deductible), (None, None, None, None))
+        read = coverage.unverified
+        self.assertEqual((read.start, read.end, read.limit, read.deductible, read.currency),
                          (date(2026, 5, 15), date(2027, 5, 14), Decimal(25000), Decimal(500), "AZN"))
 
     @known_defect("read_contract (App/modules/agents/application/agents/policy.py) accepts an amount when its quote "
                   "stands in the text and holds that number, whatever the quoted words are about. The sentence about "
-                  "the limit is taken as proof of a deductible.")
+                  "the limit is taken as proof of a deductible. Such a deductible is only shown as unverified now and "
+                  "decides nothing, but the expert still reads a deductible that the contract does not state.")
     def test_the_limit_of_the_contract_is_not_taken_for_a_deductible(self):
         """The same question: no deductible may come out of a contract that states none, also when the model quotes
         the sentence about the limit for it. The same sentence still proves the limit."""
-        coverage = self.limit_as_deductible.finding
-        self.assertEqual(coverage.terms.limit, Decimal(40000))
-        self.assertIsNone(coverage.terms.deductible, f"The agent kept a deductible of {coverage.terms.deductible} for a contract that states none")
+        read = self.limit_as_deductible.finding.unverified  # was the terms of the finding, which the text no longer fills
+        self.assertEqual(read.limit, Decimal(40000))
+        self.assertIsNone(read.deductible, f"The agent kept a deductible of {read.deductible} for a contract that states none")
 
-    @known_defect("read_contract looks up the quote of a date in the text and never compares the date with the "
-                  "quoted words, so a date is kept with any quote of three characters or more that stands in the contract.")
     def test_an_end_date_that_its_quote_does_not_state_is_dropped(self):
         """Question "polisim nə vaxt bitir?" for the contract whose period stands in its text only: the text says
-        28.02.2027, the model reports 2031-01-01 and quotes words that state no date at all."""
+        28.02.2027, the model reports 2031-01-01 and quotes words that state no date at all.
+
+        This was marked as a known defect: a date was kept with any quote that stood in the contract. The date is
+        compared with the quoted words now, so the mark is gone."""
         coverage = self.date_without_quote.finding
-        self.assertIsNone(coverage.terms.end, f"The agent kept the end date {coverage.terms.end}, which the quoted words do not state")
+        self.assertIsNone(coverage.unverified.end, f"The agent kept the end date {coverage.unverified.end}, which the quoted words do not state")
+        self.assertEqual((coverage.unverified.start, coverage.terms.end), (date(2026, 3, 1), None))
         self.assertIn("end", coverage.unsupported)
 
 
